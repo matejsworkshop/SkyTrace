@@ -5,7 +5,6 @@
  *   1/2/3/4 - switch to Radar / Alerts / Weather / Settings
  *   N  - select the nearest aircraft on the radar
  *   K  - track the first aircraft on the Alerts page
- *   O  - turn on firmware update mode (as Settings > System > Firmware update)
  *   G  - check GitHub releases and install a newer one
  *   X  - close the aircraft panel
  *   E  - demo: show military aircraft as fake emergencies on the Alerts page
@@ -134,9 +133,6 @@ static void console_task(void *arg)
             break;
         case 'K':
             if (lvgl_lock(1000)) { ui_emergency_debug_track_first(); lvgl_unlock(); }
-            break;
-        case 'O':
-            ota_start();
             break;
         case 'G':
             ota_github_check(true);   /* check GitHub and install a newer release */

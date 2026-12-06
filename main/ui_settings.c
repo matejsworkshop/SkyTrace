@@ -25,7 +25,7 @@ static lv_obj_t *s_page;
 static lv_obj_t *s_wifi_status, *s_ssid, *s_pass, *s_scan_btn_lbl, *s_scan_list;
 static lv_obj_t *s_search, *s_geo_list, *s_lat, *s_lon, *s_loc_lbl;
 static lv_obj_t *s_radius_lbl, *s_radius, *s_zoom_lbl, *s_bright_lbl;
-static lv_obj_t *s_sys_info, *s_ota_btn_lbl, *s_ota_info;
+static lv_obj_t *s_sys_info;
 static lv_obj_t *s_gh_btn, *s_gh_btn_lbl, *s_gh_info;
 static uint32_t s_scan_ver, s_geo_ver;
 static bool s_scan_wait, s_geo_wait;
@@ -518,26 +518,6 @@ static void sys_refresh(void)
 
 /* ------------------------------------------------------------------ firmware update */
 
-static void ota_refresh(void)
-{
-    ota_status_t st;
-    ota_get_status(&st);
-    bool on = st.state != OTA_OFF;
-    lv_label_set_text(s_ota_btn_lbl, on ? LV_SYMBOL_STOP "  Stop" : LV_SYMBOL_UPLOAD "  Enable");
-    lv_obj_set_hidden(s_ota_info, !on);
-    if (!on) return;
-    char ip[16];
-    wifi_mgr_info(ip, sizeof(ip), NULL, NULL, 0);
-    lv_label_set_text_fmt(s_ota_info,
-                          "On a device on the same Wi-Fi, open\n"
-                          "#38BDF8 http://%s#\n"
-                          "upload build/SkyTrace.bin and enter the code\n"
-                          "#FBBF24 %.3s %.3s#\n"
-                          "Update mode closes in %d:%02d.",
-                          ip[0] ? ip : "(not connected)", st.code, st.code + 3,
-                          st.secs_left / 60, st.secs_left % 60);
-}
-
 static void gh_refresh(void)
 {
     if (!s_gh_info) return;
@@ -547,7 +527,7 @@ static void gh_refresh(void)
     bool busy = st.state == OTA_RECEIVING || st.state == OTA_DONE;
     switch (st.gh_state) {
     case OTA_GH_DISABLED:
-        lv_label_set_text(s_gh_info, "Off: set the repository in menuconfig (SkyTrace).");
+        lv_label_set_text(s_gh_info, "Off: no repository set (see README).");
         break;
     case OTA_GH_IDLE:
         lv_label_set_text_fmt(s_gh_info, "%s, version %s", ota_github_repo(), cur);
@@ -585,22 +565,6 @@ static void gh_cb(lv_event_t *e)
     gh_refresh();
 }
 
-static void ota_cb(lv_event_t *e)
-{
-    ota_status_t st;
-    ota_get_status(&st);
-    if (st.state == OTA_OFF) {
-        if (!wifi_mgr_connected()) {
-            ui_toast("Connect to Wi-Fi first");
-            return;
-        }
-        if (!ota_start()) ui_toast("Could not start the update server");
-    } else {
-        ota_stop();
-    }
-    ota_refresh();
-}
-
 /* ------------------------------------------------------------------ timers */
 
 static void timer_cb(lv_timer_t *t)
@@ -617,7 +581,6 @@ static void timer_cb(lv_timer_t *t)
     if (++tick % 4 == 0 && lv_obj_is_visible(s_page)) {
         wifi_status_refresh();
         sys_refresh();
-        ota_refresh();
         gh_refresh();
     }
 }
@@ -740,23 +703,6 @@ void ui_settings_create(lv_obj_t *page)
     lv_obj_set_style_text_color(s_gh_info, HEX(C_MUTED), 0);
     lv_obj_set_style_margin_top(s_gh_info, -4, 0);
     gh_refresh();
-    r = kv_row(sec, "Upload from this network", NULL);
-    lv_obj_t *ob = button(r, "", ota_cb, NULL);
-    s_ota_btn_lbl = lv_obj_get_child(ob, 0);
-    s_ota_info = lv_label_create(sec);
-    lv_label_set_recolor(s_ota_info, true);
-    lv_obj_set_width(s_ota_info, lv_pct(100));
-    lv_label_set_long_mode(s_ota_info, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_style_text_color(s_ota_info, HEX(C_MUTED), 0);
-    lv_obj_set_style_text_line_space(s_ota_info, 3, 0);
-    lv_obj_set_style_bg_color(s_ota_info, HEX(C_INPUT), 0);
-    lv_obj_set_style_bg_opa(s_ota_info, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(s_ota_info, HEX(C_ACCENT), 0);
-    lv_obj_set_style_border_opa(s_ota_info, LV_OPA_40, 0);
-    lv_obj_set_style_border_width(s_ota_info, 1, 0);
-    lv_obj_set_style_radius(s_ota_info, 10, 0);
-    lv_obj_set_style_pad_all(s_ota_info, 10, 0);
-    ota_refresh();
     r = row(sec);
     lv_obj_set_flex_grow(button(r, LV_SYMBOL_REFRESH " Restart", restart_cb, NULL), 1);
     lv_obj_t *rb = button(r, LV_SYMBOL_TRASH " Factory reset", reset_cb, NULL);

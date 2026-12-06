@@ -6,6 +6,8 @@
 #include "ui_theme.h"
 #include "ota.h"
 
+#include "esp_app_desc.h"
+
 #include <time.h>
 #include <stdio.h>
 
@@ -149,6 +151,44 @@ static void ota_overlay_create(void)
     lv_obj_set_style_text_color(s_ota_pct, HEX(C_ACCENT), 0);
 }
 
+/* asked after the automatic check (power-on and daily) finds a newer release */
+static lv_obj_t *s_upd_mb;
+
+static void update_mb_deleted(lv_event_t *e)
+{
+    s_upd_mb = NULL;
+}
+
+static void update_install_cb(lv_event_t *e)
+{
+    ota_github_check(true);   /* re-checks, then downloads; the overlay shows the progress */
+    lv_msgbox_close(s_upd_mb);
+}
+
+static void update_later_cb(lv_event_t *e)
+{
+    lv_msgbox_close(s_upd_mb);
+}
+
+static void update_prompt(const char *version)
+{
+    if (s_upd_mb) return;
+    s_upd_mb = lv_msgbox_create(NULL);
+    lv_obj_add_event_cb(s_upd_mb, update_mb_deleted, LV_EVENT_DELETE, NULL);
+    lv_msgbox_add_title(s_upd_mb, LV_SYMBOL_DOWNLOAD "  Update available");
+    char m[192];
+    snprintf(m, sizeof(m), "SkyTrace %s is available (you have %s).\n"
+             "Install it now? The device restarts when it's done.\n"
+             "Later: Settings > System.",
+             version, esp_app_get_description()->version);
+    lv_msgbox_add_text(s_upd_mb, m);
+    lv_obj_t *b = lv_msgbox_add_footer_button(s_upd_mb, "Later");
+    lv_obj_add_event_cb(b, update_later_cb, LV_EVENT_CLICKED, NULL);
+    b = lv_msgbox_add_footer_button(s_upd_mb, LV_SYMBOL_DOWNLOAD " Install");
+    ui_btn_primary(b);
+    lv_obj_add_event_cb(b, update_install_cb, LV_EVENT_CLICKED, NULL);
+}
+
 static void ota_timer_cb(lv_timer_t *t)
 {
     static int err_seq;
@@ -163,11 +203,7 @@ static void ota_timer_cb(lv_timer_t *t)
     static int gh_seq;
     if (st.gh_seq != gh_seq) {
         gh_seq = st.gh_seq;
-        if (st.gh_state == OTA_GH_AVAILABLE && st.gh_auto) {
-            char m[96];
-            snprintf(m, sizeof(m), LV_SYMBOL_DOWNLOAD "  Update %s available: Settings > System", st.gh_version);
-            ui_toast(m);
-        }
+        if (st.gh_state == OTA_GH_AVAILABLE && st.gh_auto) update_prompt(st.gh_version);
     }
     bool show = st.state == OTA_RECEIVING || st.state == OTA_DONE;
     if (show) {
@@ -178,7 +214,7 @@ static void ota_timer_cb(lv_timer_t *t)
         } else {
             lv_label_set_text(s_ota_title, LV_SYMBOL_DOWNLOAD "  Updating firmware");
             lv_label_set_text_fmt(s_ota_sub, "%s%s\nDon't turn the device off.",
-                                  st.new_version[0] ? "Installing version " : "Receiving...",
+                                  st.new_version[0] ? "Installing version " : "Downloading...",
                                   st.new_version);
         }
         lv_bar_set_value(s_ota_bar, st.percent, LV_ANIM_OFF);

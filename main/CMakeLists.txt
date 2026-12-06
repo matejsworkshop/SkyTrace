@@ -24,7 +24,7 @@ idf_component_register(
         esp_lcd esp_driver_i2c esp_driver_ledc esp_driver_spi esp_driver_gpio
         esp_wifi esp_netif esp_event nvs_flash esp_http_client esp-tls mbedtls
         esp_timer esp_psram esp_app_format esp_driver_usb_serial_jtag
-        esp_http_server app_update esp_https_ota
+        app_update esp_https_ota
 )
 
 # snprintf into fixed UI buffers truncates on purpose

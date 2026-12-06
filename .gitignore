@@ -79,3 +79,6 @@ Desktop.ini
 
 # Editor settings for this PC (COM port, ESP-IDF paths)
 .vscode/
+
+# ESP-IDF template dev container (not used)
+.devcontainer/
