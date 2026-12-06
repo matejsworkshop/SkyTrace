@@ -47,8 +47,12 @@ static void apply_cb(lv_theme_t *th, lv_obj_t *obj)
 
 void ui_theme_init(void)
 {
+    ui_fonts_init();
     lv_display_t *disp = lv_display_get_default();
-    lv_theme_t *base = lv_theme_default_init(disp, HEX(C_ACCENT_D), HEX(C_AMBER), true, &lv_font_montserrat_14);
+    lv_theme_t *base = lv_theme_default_init(disp, HEX(C_ACCENT_D), HEX(C_AMBER), true, &ui_font_14);
+    /* the layers existed before the theme, so they would use the built-in font without fallback */
+    lv_obj_set_style_text_font(lv_layer_top(), &ui_font_14, 0);
+    lv_obj_set_style_text_font(lv_layer_sys(), &ui_font_14, 0);
 
     lv_style_init(&st_btn);
     lv_style_set_bg_color(&st_btn, HEX(C_RAISED));

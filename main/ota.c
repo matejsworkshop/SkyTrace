@@ -1,6 +1,7 @@
 #include "ota.h"
 
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -79,8 +80,43 @@ static void gh_result(ota_gh_state_t st, const char *msg)
     if (st == OTA_GH_ERROR) ESP_LOGW(TAG, "GitHub: %s", msg);
 }
 
-/* latest release -> version and asset URL; returns an error text or NULL */
-static const char *gh_fetch_latest(char *version, size_t vlen, char *url, size_t ulen)
+/* release notes (Markdown) -> short plain text: bullets as "•", headings and boilerplate dropped */
+static void notes_plain(const char *md, char *out, size_t len)
+{
+    size_t n = 0;
+    out[0] = 0;
+    while (*md && n + 4 < len) {
+        const char *end = strchr(md, '\n');
+        size_t ll = end ? (size_t)(end - md) : strlen(md);
+        char line[200];
+        size_t k = ll < sizeof(line) - 1 ? ll : sizeof(line) - 1;
+        memcpy(line, md, k);
+        line[k] = 0;
+        md += ll + (end ? 1 : 0);
+        while (k && (line[k - 1] == '\r' || line[k - 1] == ' ')) line[--k] = 0;
+        const char *t = line;
+        int indent = 0;
+        while (*t == ' ') { t++; indent++; }
+        if (!*t || strncmp(t, "**Full Changelog**", 18) == 0 || strncasecmp(t, "Co-Authored-By", 14) == 0 ||
+            strncmp(t, "## What's Changed", 17) == 0) continue;
+        while (*t == '#') t++;
+        while (*t == ' ') t++;
+        char item[220];
+        if ((t[0] == '-' || t[0] == '*') && t[1] == ' ') snprintf(item, sizeof(item), "%s%s", indent ? "    - " : "• ", t + 2);
+        else snprintf(item, sizeof(item), "%s", t);
+        size_t il = strlen(item);
+        if (n + il + 2 >= len) {
+            strlcat(out, "…", len);
+            return;
+        }
+        if (n) out[n++] = '\n';
+        memcpy(out + n, item, il + 1);
+        n += il;
+    }
+}
+
+/* latest release -> version, notes and asset URL; returns an error text or NULL */
+static const char *gh_fetch_latest(char *version, size_t vlen, char *url, size_t ulen, char *notes, size_t nlen)
 {
     char api[160];
     snprintf(api, sizeof(api), "https://api.github.com/repos/%s/releases/latest", CONFIG_SKYTRACE_GITHUB_REPO);
@@ -105,6 +141,10 @@ static const char *gh_fetch_latest(char *version, size_t vlen, char *url, size_t
     const cJSON *tag = cJSON_GetObjectItemCaseSensitive(root, "tag_name");
     if (!cJSON_IsString(tag)) res = "Release has no version tag";
     else strlcpy(version, tag->valuestring[0] == 'v' ? tag->valuestring + 1 : tag->valuestring, vlen);
+
+    const cJSON *body = cJSON_GetObjectItemCaseSensitive(root, "body");
+    notes[0] = 0;
+    if (cJSON_IsString(body) && body->valuestring) notes_plain(body->valuestring, notes, nlen);
 
     url[0] = 0;
     const cJSON *a;
@@ -183,7 +223,16 @@ static void gh_task(void *arg)
     unlock();
 
     char ver[32] = "", url[sizeof(s_gh_url)];
-    const char *err = gh_fetch_latest(ver, sizeof(ver), url, sizeof(url));
+    char *notes = heap_caps_malloc(sizeof(s_st.gh_notes), MALLOC_CAP_SPIRAM);
+    if (!notes) {
+        gh_result(OTA_GH_ERROR, "Out of memory");
+        lock();
+        s_gh_task = NULL;
+        unlock();
+        vTaskDelete(NULL);
+        return;
+    }
+    const char *err = gh_fetch_latest(ver, sizeof(ver), url, sizeof(url), notes, sizeof(s_st.gh_notes));
     if (err) {
         gh_result(OTA_GH_ERROR, err);
     } else {
@@ -191,6 +240,7 @@ static void gh_task(void *arg)
         lock();
         strlcpy(s_st.gh_version, ver, sizeof(s_st.gh_version));
         strlcpy(s_gh_url, url, sizeof(s_gh_url));
+        strlcpy(s_st.gh_notes, notes, sizeof(s_st.gh_notes));
         unlock();
         ESP_LOGI(TAG, "GitHub latest %s (%s)", ver, newer ? "newer" : "not newer");
         gh_result(newer ? OTA_GH_AVAILABLE : OTA_GH_UP_TO_DATE, NULL);
@@ -213,6 +263,7 @@ static void gh_task(void *arg)
             }
         }
     }
+    heap_caps_free(notes);
     lock();
     s_gh_task = NULL;
     unlock();
@@ -241,6 +292,20 @@ static void gh_start(bool install, bool autochk)
     }
     lock();
     if (s_gh_task == (TaskHandle_t)1) s_gh_task = t;
+    unlock();
+}
+
+void ota_debug_fake_release(void)
+{
+    static const char md[] = "- Radar uses the adsb.fi v3 API\r\n- Watchlist alerts, aircraft photos and flight trails\r\n"
+                             "  - Photos from airport-data.com\r\n- Idle clock screen\r\n\r\n"
+                             "**Full Changelog**: https://example.invalid/compare/v1.2.0...v9.9.9";
+    lock();
+    s_st.gh_state = OTA_GH_AVAILABLE;
+    strlcpy(s_st.gh_version, "9.9.9", sizeof(s_st.gh_version));
+    notes_plain(md, s_st.gh_notes, sizeof(s_st.gh_notes));
+    s_st.gh_auto = true;
+    s_st.gh_seq++;
     unlock();
 }
 

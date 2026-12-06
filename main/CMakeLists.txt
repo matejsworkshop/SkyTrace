@@ -11,14 +11,21 @@ idf_component_register(
         "units.c"
         "ui.c"
         "ui_theme.c"
+        "ui_fonts.c"
         "ui_radar.c"
         "ui_emergency.c"
         "ui_weather.c"
+        "ui_stats.c"
+        "ui_clock.c"
+        "daystats.c"
+        "watch.c"
+        "airlines.c"
         "ui_settings.c"
         "wx_icon.c"
         "debug_console.c"
         "ota.c"
     INCLUDE_DIRS "."
+    EMBED_FILES "fonts/Montserrat-Medium.ttf"
     WHOLE_ARCHIVE
     REQUIRES
         esp_lcd esp_driver_i2c esp_driver_ledc esp_driver_spi esp_driver_gpio

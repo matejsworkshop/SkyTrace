@@ -5,6 +5,7 @@
  * buttons, text fields, dropdowns, sliders, switches, message boxes and the keyboard.
  */
 #include "lvgl.h"
+#include "ui_fonts.h"
 
 /* palette */
 #define C_BG        0x0A0F15    /* screen */

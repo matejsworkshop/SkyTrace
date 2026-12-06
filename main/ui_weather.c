@@ -179,17 +179,17 @@ void ui_weather_create(lv_obj_t *page)
     lv_obj_add_event_cb(cur, icon_click_cb, LV_EVENT_CLICKED, NULL);
     s_icon = wx_icon_create(cur, 64);
     lv_obj_set_pos(s_icon, 6, 6);
-    s_temp = lbl(cur, &lv_font_montserrat_40, C_TEXT);
+    s_temp = lbl(cur, &ui_font_40, C_TEXT);
     lv_obj_set_pos(s_temp, 78, 14);
-    s_desc = lbl(cur, &lv_font_montserrat_16, C_TEXT);
+    s_desc = lbl(cur, &ui_font_16, C_TEXT);
     lv_obj_set_pos(s_desc, 12, 82);
     lv_obj_set_width(s_desc, 166);
     lv_label_set_long_mode(s_desc, LV_LABEL_LONG_MODE_DOTS);
-    s_feels = lbl(cur, &lv_font_montserrat_12, C_MUTED);
+    s_feels = lbl(cur, &ui_font_12, C_MUTED);
     lv_obj_set_pos(s_feels, 12, 105);
-    s_upd = lbl(cur, &lv_font_montserrat_12, C_DIM);
+    s_upd = lbl(cur, &ui_font_12, C_DIM);
     lv_obj_align(s_upd, LV_ALIGN_TOP_RIGHT, -10, 105);
-    s_loc = lbl(cur, &lv_font_montserrat_12, C_TEXT);
+    s_loc = lbl(cur, &ui_font_12, C_TEXT);
     lv_label_set_recolor(s_loc, true);
     lv_obj_set_pos(s_loc, 12, 128);
     lv_obj_set_width(s_loc, 166);
@@ -202,10 +202,10 @@ void ui_weather_create(lv_obj_t *page)
     for (int i = 0; i < CELL_N; i++) {
         int col = i % 2, row = i / 2;
         lv_obj_t *c = card(page, gx + col * (gw + 6), 8 + row * (gh + 4), gw, gh);
-        lv_obj_t *k = lbl(c, &lv_font_montserrat_12, C_DIM);
+        lv_obj_t *k = lbl(c, &ui_font_12, C_DIM);
         lv_label_set_text(k, keys[i]);
         lv_obj_set_pos(k, 9, 2);
-        s_cell_val[i] = lbl(c, &lv_font_montserrat_14, C_TEXT);
+        s_cell_val[i] = lbl(c, &ui_font_14, C_TEXT);
         lv_obj_set_pos(s_cell_val[i], 9, 16);
     }
 
@@ -225,13 +225,13 @@ void ui_weather_create(lv_obj_t *page)
     lv_obj_set_event_bubble(now, true);
     for (int i = 0; i < HOURLY_N; i++) {
         int32_t x = i * hw;
-        s_h_time[i] = lbl(hr, &lv_font_montserrat_12, i == 0 ? C_ACCENT : C_MUTED);
+        s_h_time[i] = lbl(hr, &ui_font_12, i == 0 ? C_ACCENT : C_MUTED);
         lv_obj_set_width(s_h_time[i], hw);
         lv_obj_set_style_text_align(s_h_time[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_pos(s_h_time[i], x, 4);
         s_h_icon[i] = wx_icon_create(hr, 22);
         lv_obj_set_pos(s_h_icon[i], x + (hw - 22) / 2, 18);
-        s_h_temp[i] = lbl(hr, &lv_font_montserrat_14, C_TEXT);
+        s_h_temp[i] = lbl(hr, &ui_font_14, C_TEXT);
         lv_obj_set_width(s_h_temp[i], hw);
         lv_obj_set_style_text_align(s_h_temp[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_pos(s_h_temp[i], x, 39);
@@ -245,14 +245,14 @@ void ui_weather_create(lv_obj_t *page)
             lv_obj_set_style_border_color(c, HEX(C_ACCENT), 0);
             lv_obj_set_style_border_opa(c, LV_OPA_40, 0);
         }
-        s_d_name[i] = lbl(c, &lv_font_montserrat_12, i == 0 ? C_ACCENT : C_MUTED);
+        s_d_name[i] = lbl(c, &ui_font_12, i == 0 ? C_ACCENT : C_MUTED);
         lv_obj_align(s_d_name[i], LV_ALIGN_TOP_MID, 0, 3);
         s_d_icon[i] = wx_icon_create(c, 30);
         lv_obj_align(s_d_icon[i], LV_ALIGN_TOP_MID, 0, 17);
-        s_d_temp[i] = lbl(c, &lv_font_montserrat_12, C_TEXT);
+        s_d_temp[i] = lbl(c, &ui_font_12, C_TEXT);
         lv_label_set_recolor(s_d_temp[i], true);
         lv_obj_align(s_d_temp[i], LV_ALIGN_TOP_MID, 0, 46);
-        s_d_pp[i] = lbl(c, &lv_font_montserrat_12, 0x60A5FA);
+        s_d_pp[i] = lbl(c, &ui_font_12, 0x60A5FA);
         lv_obj_align(s_d_pp[i], LV_ALIGN_TOP_MID, 0, 61);
     }
 

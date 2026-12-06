@@ -2,13 +2,17 @@
  * Tiny serial debug console (development aid).
  *   T  - dump the first cached map tile (same format)
  *   S  - dump a screenshot (RLE + base64, lines prefixed "@S:"), decode with tools/screenshot.py
- *   1/2/3/4 - switch to Radar / Alerts / Weather / Settings
+ *   1-5 - switch to Radar / Alerts / Weather / Stats / Settings
  *   N  - select the nearest aircraft on the radar
  *   K  - track the first aircraft on the Alerts page
  *   G  - check GitHub releases and install a newer one
  *   X  - close the aircraft panel
+ *   R  - show the update window with sample release notes
+ *   C  - show the clock screen
+ *   W  - put the nearest aircraft's type on the watchlist (test the pop-up); again to clear it
+ *   F  - font test: show accented and Cyrillic text
  *   E  - demo: show military aircraft as fake emergencies on the Alerts page
- *   D/U - scroll the settings page down / up
+ *   D/U - scroll the open page down / up
  */
 #include "debug_console.h"
 #include "display.h"
@@ -17,6 +21,7 @@
 #include "tiles.h"
 #include "services.h"
 #include "ota.h"
+#include "settings.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -119,14 +124,14 @@ static void console_task(void *arg)
         switch (c) {
         case 'S': screenshot(false); break;
         case 'T': screenshot(true); break;
-        case '1': case '2': case '3': case '4':
+        case '1': case '2': case '3': case '4': case '5':
             if (lvgl_lock(1000)) { ui_show_tab(c - '1'); lvgl_unlock(); }
             break;
         case 'N':
             if (lvgl_lock(1000)) { ui_radar_debug_select(true); lvgl_unlock(); }
             break;
         case 'D': case 'U':
-            if (lvgl_lock(1000)) { ui_settings_debug_scroll(c == 'D' ? 240 : -240); lvgl_unlock(); }
+            if (lvgl_lock(1000)) { ui_debug_scroll(c == 'D' ? 240 : -240); lvgl_unlock(); }
             break;
         case 'E':
             services_emerg_debug_demo();
@@ -139,6 +144,26 @@ static void console_task(void *arg)
             break;
         case 'X':
             if (lvgl_lock(1000)) { ui_radar_debug_select(false); lvgl_unlock(); }
+            break;
+        case 'R':
+            ota_debug_fake_release();
+            break;
+        case 'C':
+            if (lvgl_lock(1000)) { ui_clock_debug_show(); lvgl_unlock(); }
+            break;
+        case 'W':   /* nearest aircraft's type on the watchlist, or clear it */
+            if (lvgl_lock(1000)) {
+                settings_t c;
+                settings_get(&c);
+                aircraft_t a;
+                if (c.watch[0]) c.watch[0] = 0;   /* pressed again: clear it */
+                else if (ui_radar_nearest(&a, NULL)) strlcpy(c.watch, a.type[0] ? a.type : a.hex, sizeof(c.watch));
+                settings_set(&c);
+                lvgl_unlock();
+            }
+            break;
+        case 'F':   /* characters outside the built-in fonts */
+            if (lvgl_lock(1000)) { ui_toast("Wrocław  Plzeň  Kraków  Ærø  Москва  " LV_SYMBOL_OK); lvgl_unlock(); }
             break;
         default: break;
         }

@@ -5,6 +5,7 @@
 #include "wx_icon.h"
 #include "ui_theme.h"
 #include "ota.h"
+#include "units.h"
 
 #include "esp_app_desc.h"
 
@@ -135,7 +136,7 @@ static void ota_overlay_create(void)
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     s_ota_title = lv_label_create(c);
-    lv_obj_set_style_text_font(s_ota_title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(s_ota_title, &ui_font_20, 0);
     lv_obj_set_style_text_color(s_ota_title, HEX(C_TEXT), 0);
     s_ota_sub = lv_label_create(c);
     lv_obj_set_style_text_color(s_ota_sub, HEX(C_MUTED), 0);
@@ -170,18 +171,45 @@ static void update_later_cb(lv_event_t *e)
     lv_msgbox_close(s_upd_mb);
 }
 
-static void update_prompt(const char *version)
+void ui_update_prompt(void)
 {
     if (s_upd_mb) return;
+    ota_status_t *st = lv_malloc(sizeof(*st));
+    if (!st) return;
+    ota_get_status(st);
+    if (st->gh_state != OTA_GH_AVAILABLE) {
+        lv_free(st);
+        return;
+    }
     s_upd_mb = lv_msgbox_create(NULL);
     lv_obj_add_event_cb(s_upd_mb, update_mb_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_set_width(s_upd_mb, 380);
     lv_msgbox_add_title(s_upd_mb, LV_SYMBOL_DOWNLOAD "  Update available");
-    char m[192];
-    snprintf(m, sizeof(m), "SkyTrace %s is available (you have %s).\n"
-             "Install it now? The device restarts when it's done.\n"
-             "Later: Settings > System.",
-             version, esp_app_get_description()->version);
-    lv_msgbox_add_text(s_upd_mb, m);
+    lv_obj_t *content = lv_msgbox_get_content(s_upd_mb);
+    lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(content, 6, 0);
+    lv_obj_t *l = lv_label_create(content);
+    lv_obj_set_width(l, lv_pct(100));
+    lv_label_set_text_fmt(l, "SkyTrace %s is available (you have %s). The device restarts when it's installed.",
+                          st->gh_version, esp_app_get_description()->version);
+    if (st->gh_notes[0]) {
+        lv_obj_t *h = lv_label_create(content);
+        lv_label_set_text(h, "What's new");
+        lv_obj_set_style_text_color(h, HEX(C_ACCENT), 0);
+        lv_obj_t *box = lv_obj_create(content);
+        lv_obj_set_size(box, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_max_height(box, 110, 0);
+        lv_obj_set_style_bg_color(box, HEX(C_INPUT), 0);
+        lv_obj_set_style_border_width(box, 0, 0);
+        lv_obj_set_style_radius(box, 8, 0);
+        lv_obj_set_style_pad_all(box, 8, 0);
+        lv_obj_t *n = lv_label_create(box);
+        lv_obj_set_width(n, lv_pct(100));
+        lv_obj_set_style_text_font(n, &ui_font_12, 0);
+        lv_obj_set_style_text_color(n, HEX(C_MUTED), 0);
+        lv_label_set_text(n, st->gh_notes);
+    }
+    lv_free(st);
     lv_obj_t *b = lv_msgbox_add_footer_button(s_upd_mb, "Later");
     lv_obj_add_event_cb(b, update_later_cb, LV_EVENT_CLICKED, NULL);
     b = lv_msgbox_add_footer_button(s_upd_mb, LV_SYMBOL_DOWNLOAD " Install");
@@ -189,10 +217,83 @@ static void update_prompt(const char *version)
     lv_obj_add_event_cb(b, update_install_cb, LV_EVENT_CLICKED, NULL);
 }
 
+/* ------------------------------------------------------------------ watchlist alert */
+
+static lv_obj_t *s_watch_ban;
+static aircraft_t s_watch_ac;
+static int64_t s_watch_us;
+
+static void watch_ban_deleted(lv_event_t *e)
+{
+    s_watch_ban = NULL;
+}
+
+static void watch_ban_clicked(lv_event_t *e)
+{
+    lv_obj_delete_async(s_watch_ban);
+    ui_radar_track(&s_watch_ac, s_watch_us);
+}
+
+void ui_watch_alert(const aircraft_t *a, int64_t fetched_us, const char *why)
+{
+    settings_t cfg;
+    settings_get(&cfg);
+    if (s_watch_ban) lv_obj_delete(s_watch_ban);
+    s_watch_ac = *a;
+    s_watch_us = fetched_us;
+
+    lv_obj_t *c = ui_card(lv_layer_top());
+    s_watch_ban = c;
+    lv_obj_set_size(c, 340, LV_SIZE_CONTENT);
+    lv_obj_align(c, LV_ALIGN_TOP_MID, UI_TABBAR_W / 2, 8);
+    lv_obj_set_style_bg_color(c, HEX(C_RAISED), 0);
+    lv_obj_set_style_border_color(c, HEX(C_AMBER), 0);
+    lv_obj_set_style_border_opa(c, LV_OPA_60, 0);
+    lv_obj_set_style_radius(c, 14, 0);
+    lv_obj_set_style_pad_all(c, 10, 0);
+    lv_obj_set_style_pad_column(c, 10, 0);
+    lv_obj_set_style_shadow_width(c, 24, 0);
+    lv_obj_set_style_shadow_color(c, lv_color_black(), 0);
+    lv_obj_set_style_shadow_opa(c, LV_OPA_60, 0);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_clickable(c, true);
+    lv_obj_add_event_cb(c, watch_ban_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(c, watch_ban_deleted, LV_EVENT_DELETE, NULL);
+
+    lv_obj_t *ic = lv_label_create(c);
+    lv_label_set_text(ic, LV_SYMBOL_EYE_OPEN);
+    lv_obj_set_style_text_font(ic, &ui_font_20, 0);
+    lv_obj_set_style_text_color(ic, HEX(C_AMBER), 0);
+
+    lv_obj_t *col = lv_obj_create(c);
+    lv_obj_remove_style_all(col);
+    lv_obj_set_flex_grow(col, 1);
+    lv_obj_set_height(col, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_event_bubble(col, true);
+    lv_obj_t *t = lv_label_create(col);
+    lv_obj_set_style_text_font(t, &ui_font_12, 0);
+    lv_obj_set_style_text_color(t, HEX(C_AMBER), 0);
+    lv_label_set_text_fmt(t, "Watchlist: %s", why);
+    lv_obj_t *b = lv_label_create(col);
+    lv_obj_set_width(b, lv_pct(100));
+    lv_label_set_long_mode(b, LV_LABEL_LONG_MODE_DOTS);
+    char dist[24];
+    fmt_distance(dist, sizeof(dist), cfg.units, a->dist_nm);
+    const char *name = a->flight[0] ? a->flight : a->reg[0] ? a->reg : a->hex;
+    lv_label_set_text_fmt(b, "%s  %s%s%s  %s", name, a->type, a->owner[0] ? "  " : "", a->owner, dist);
+
+    lv_obj_t *go = lv_label_create(c);
+    lv_label_set_text(go, LV_SYMBOL_RIGHT);
+    lv_obj_set_style_text_color(go, HEX(C_MUTED), 0);
+    lv_obj_delete_delayed(c, 12000);
+}
+
 static void ota_timer_cb(lv_timer_t *t)
 {
     static int err_seq;
-    ota_status_t st;
+    static ota_status_t st;   /* large (release notes): not on the stack */
     ota_get_status(&st);
     if (st.error_seq != err_seq) {
         err_seq = st.error_seq;
@@ -203,7 +304,7 @@ static void ota_timer_cb(lv_timer_t *t)
     static int gh_seq;
     if (st.gh_seq != gh_seq) {
         gh_seq = st.gh_seq;
-        if (st.gh_state == OTA_GH_AVAILABLE && st.gh_auto) update_prompt(st.gh_version);
+        if (st.gh_state == OTA_GH_AVAILABLE && st.gh_auto) ui_update_prompt();
     }
     bool show = st.state == OTA_RECEIVING || st.state == OTA_DONE;
     if (show) {
@@ -231,8 +332,15 @@ void ui_set_alert_badge(int n)
     lv_obj_set_hidden(s_alert_badge, n <= 0);
 }
 
+void ui_debug_scroll(int dy)
+{
+    lv_obj_t *page = lv_obj_get_child(lv_tabview_get_content(s_tv), lv_tabview_get_tab_active(s_tv));
+    if (page) lv_obj_scroll_by_bounded(page, 0, -dy, LV_ANIM_OFF);
+}
+
 void ui_show_tab(int idx)
 {
+    ui_clock_hide();
     lv_tabview_set_active(s_tv, idx, LV_ANIM_OFF);
 }
 
@@ -259,14 +367,14 @@ static void style_tab_button(lv_obj_t *btn, lv_obj_t *icon)
     lv_obj_set_style_bg_opa(btn, LV_OPA_10, LV_STATE_PRESSED);
     lv_obj_move_to_index(icon, 0);
     lv_obj_t *lbl = lv_obj_get_child(btn, 1);
-    if (lbl) lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
+    if (lbl) lv_obj_set_style_text_font(lbl, &ui_font_12, 0);
 }
 
 static lv_obj_t *symbol_icon(lv_obj_t *parent, const char *sym)
 {
     lv_obj_t *l = lv_label_create(parent);
     lv_label_set_text(l, sym);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(l, &ui_font_20, 0);
     return l;
 }
 
@@ -293,32 +401,35 @@ void ui_init(void)
     lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_RIGHT, 0);
     lv_obj_set_style_border_color(bar, HEX(C_BORDER), 0);
     lv_obj_set_style_border_width(bar, 1, 0);
-    lv_obj_set_style_pad_top(bar, 8, 0);
+    lv_obj_set_style_pad_top(bar, 6, 0);
     lv_obj_set_style_pad_left(bar, 4, 0);
     lv_obj_set_style_pad_right(bar, 5, 0);
-    lv_obj_set_style_pad_row(bar, 6, 0);
-    lv_obj_set_style_pad_bottom(bar, 96, 0);                /* room for the clock below the buttons */
+    lv_obj_set_style_pad_row(bar, 4, 0);
+    lv_obj_set_style_pad_bottom(bar, 66, 0);                /* room for the clock below the buttons */
 
     lv_obj_t *t_radar = lv_tabview_add_tab(s_tv, "Radar");
     lv_obj_t *t_em = lv_tabview_add_tab(s_tv, "Alerts");
     lv_obj_t *t_wx = lv_tabview_add_tab(s_tv, "Weather");
+    lv_obj_t *t_stats = lv_tabview_add_tab(s_tv, "Stats");
     lv_obj_t *t_set = lv_tabview_add_tab(s_tv, "Settings");
 
     lv_obj_t *b_radar = lv_obj_get_child(bar, TAB_RADAR);
     lv_obj_t *b_em = lv_obj_get_child(bar, TAB_EMERG);
     lv_obj_t *b_wx = lv_obj_get_child(bar, TAB_WEATHER);
+    lv_obj_t *b_stats = lv_obj_get_child(bar, TAB_STATS);
     lv_obj_t *b_set = lv_obj_get_child(bar, TAB_SETTINGS);
     style_tab_button(b_radar, symbol_icon(b_radar, LV_SYMBOL_GPS));
     style_tab_button(b_em, symbol_icon(b_em, LV_SYMBOL_WARNING));
     lv_obj_t *wi = wx_icon_create(b_wx, 26);
     wx_icon_set(wi, 2, true);
     style_tab_button(b_wx, wi);
+    style_tab_button(b_stats, symbol_icon(b_stats, LV_SYMBOL_LIST));
     style_tab_button(b_set, symbol_icon(b_set, LV_SYMBOL_SETTINGS));
 
     /* emergency counter on the Alerts tab */
     s_alert_badge = lv_label_create(b_em);
     lv_obj_set_ignore_layout(s_alert_badge, true);
-    lv_obj_set_style_text_font(s_alert_badge, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_alert_badge, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_alert_badge, lv_color_white(), 0);
     lv_obj_set_style_bg_color(s_alert_badge, HEX(C_ERR), 0);
     lv_obj_set_style_bg_opa(s_alert_badge, LV_OPA_COVER, 0);
@@ -338,7 +449,7 @@ void ui_init(void)
     /* status column under the tab buttons */
     lv_obj_t *st = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(st);
-    lv_obj_set_size(st, UI_TABBAR_W, 88);
+    lv_obj_set_size(st, UI_TABBAR_W, 62);
     lv_obj_align(st, LV_ALIGN_BOTTOM_LEFT, 0, -2);
     lv_obj_set_flex_flow(st, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(st, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -348,16 +459,17 @@ void ui_init(void)
     s_wifi = lv_label_create(st);
     lv_label_set_text(s_wifi, LV_SYMBOL_WIFI);
     s_clock = lv_label_create(st);
-    lv_obj_set_style_text_font(s_clock, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(s_clock, &ui_font_16, 0);
     lv_obj_set_style_text_color(s_clock, HEX(C_TEXT), 0);
     s_date = lv_label_create(st);
-    lv_obj_set_style_text_font(s_date, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_date, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_date, HEX(C_MUTED), 0);
 
     /* pages */
     ui_radar_create(t_radar);
     ui_emergency_create(t_em);
     ui_weather_create(t_wx);
+    ui_stats_create(t_stats);
     ui_settings_create(t_set);
 
     /* shared keyboard, above everything */
@@ -367,6 +479,7 @@ void ui_init(void)
     lv_obj_set_hidden(s_kb, true);
     lv_obj_add_event_cb(s_kb, kb_event_cb, LV_EVENT_ALL, NULL);
 
+    ui_clock_init();
     ota_overlay_create();
     lv_timer_create(ota_timer_cb, 250, NULL);
 

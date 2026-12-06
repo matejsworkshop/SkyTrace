@@ -116,6 +116,19 @@ typedef struct {
     char to_code[8], to_city[32];
 } route_t;
 
+/* ------------------------------------------------------------------ photo */
+#define PHOTO_W 176          /* photos are scaled to this width */
+#define PHOTO_MAX_H 132
+
+typedef struct {
+    char hex[8];
+    bool done;           /* lookup finished */
+    bool found;
+    int w, h;
+    uint16_t *px;        /* RGB565, PSRAM; owned by whoever took it (free with heap_caps_free) */
+    char credit[48];     /* photographer */
+} photo_t;
+
 /* ------------------------------------------------------------------ geocode */
 #define GEO_MAX 6
 typedef struct {
@@ -148,6 +161,12 @@ void services_weather_refresh_now(void);
 void services_route_request(const char *callsign);
 uint32_t services_route_version(void);
 void services_route_get(route_t *out);
+
+/* Aircraft photo (airport-data.com) for an ICAO hex; "" cancels */
+void services_photo_request(const char *hex);
+uint32_t services_photo_version(void);
+/* Copy the latest result; the pixels move to the caller (out->px), later calls get px = NULL */
+void services_photo_take(photo_t *out);
 
 void services_geocode_request(const char *query);
 uint32_t services_geocode_version(void);

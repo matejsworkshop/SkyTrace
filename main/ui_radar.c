@@ -11,6 +11,7 @@
 #include "tiles.h"
 #include "units.h"
 #include "ui_theme.h"
+#include "watch.h"
 
 #include <math.h>
 #include <string.h>
@@ -29,6 +30,10 @@
 #define ICON_SZ     (MASK_SZ + 2)      /* mask plus a 1 px outline */
 #define ALT_BANDS   10
 #define DRAG_SLOP   8
+#define TRAIL_N     90         /* positions kept per aircraft (15 min at a 10 s update interval) */
+#define TRAIL_SLOTS 256        /* aircraft with a trail */
+#define WATCH_SEEN  32         /* recently announced watchlist aircraft */
+#define WATCH_AGAIN_US (60LL * 60 * 1000000)   /* announce the same aircraft again after an hour */
 
 /* ------------------------------------------------------------------ state */
 static lv_obj_t *s_map;
@@ -40,6 +45,11 @@ static lv_obj_t *s_info, *s_attr;
 
 static lv_obj_t *s_panel, *s_p_call, *s_p_sub, *s_p_desc, *s_p_route, *s_p_route2, *s_p_follow, *s_p_follow_lbl;
 static lv_obj_t *s_p_val[6], *s_p_key_dist;
+static lv_obj_t *s_p_photo, *s_p_photo_img, *s_p_credit;
+static lv_image_dsc_t s_photo_dsc;
+static uint16_t *s_photo_px;           /* pixels of the photo shown (owned here) */
+static lv_obj_t *s_trail;              /* path of the selected aircraft */
+static lv_point_precise_t s_trail_pts[TRAIL_N + 1];
 
 static aircraft_snapshot_t s_snap;
 static settings_t s_cfg;
@@ -52,6 +62,22 @@ static char s_sel_hex[8];
 static char s_sel_flight[10];
 static bool s_follow;
 static int s_sel_miss;      /* consecutive snapshots without the selected aircraft */
+static bool s_watched[AIRCRAFT_MAX];   /* matches the watchlist (amber label) */
+
+/* recent positions per aircraft, recorded from every update so a trail exists as soon as one is selected */
+typedef struct {
+    char hex[8];
+    uint32_t used;             /* update counter when last seen (oldest slot is reused) */
+    uint8_t n, head;
+    float lat[TRAIL_N], lon[TRAIL_N];
+} trail_t;
+static trail_t *s_trails;      /* TRAIL_SLOTS, PSRAM */
+static uint32_t s_trail_clock;
+
+static struct {
+    char hex[8];
+    int64_t at;
+} s_watch_seen[WATCH_SEEN];
 
 /* pre-coloured plane icons: altitude bands, then ground, emergency, selected */
 enum { ICON_GROUND = ALT_BANDS, ICON_EMERG, ICON_SEL, ICON_N };
@@ -312,11 +338,104 @@ static int find_selected(void)
     return -1;
 }
 
+/* ------------------------------------------------------------------ trails */
+
+static trail_t *trail_find(const char *hex, bool create)
+{
+    trail_t *oldest = &s_trails[0];
+    for (int i = 0; i < TRAIL_SLOTS; i++) {
+        if (strcmp(s_trails[i].hex, hex) == 0) return &s_trails[i];
+        if (s_trails[i].used < oldest->used) oldest = &s_trails[i];
+    }
+    if (!create) return NULL;
+    memset(oldest, 0, sizeof(*oldest));
+    strlcpy(oldest->hex, hex, sizeof(oldest->hex));
+    return oldest;
+}
+
+static void trails_record(void)
+{
+    s_trail_clock++;
+    for (int i = 0; i < s_snap.count; i++) {
+        const aircraft_t *a = &s_snap.list[i];
+        if (a->seen_pos > 30) continue;   /* stale position */
+        trail_t *t = trail_find(a->hex, true);
+        t->used = s_trail_clock;
+        if (t->n) {
+            int last = (t->head + TRAIL_N - 1) % TRAIL_N;
+            if (fabsf(t->lat[last] - (float)a->lat) < 0.0003f && fabsf(t->lon[last] - (float)a->lon) < 0.0003f) continue;
+        }
+        t->lat[t->head] = (float)a->lat;
+        t->lon[t->head] = (float)a->lon;
+        t->head = (t->head + 1) % TRAIL_N;
+        if (t->n < TRAIL_N) t->n++;
+    }
+}
+
+/* draw the selected aircraft's trail, ending at its current (predicted) position */
+static void trail_draw(const aircraft_t *a, double cur_sx, double cur_sy)
+{
+    trail_t *t = a ? trail_find(a->hex, false) : NULL;
+    if (!t || !t->n) {
+        lv_obj_set_hidden(s_trail, true);
+        return;
+    }
+    int n = 0;
+    for (int k = 0; k < t->n; k++) {
+        int idx = (t->head + TRAIL_N - t->n + k) % TRAIL_N;
+        double wx, wy, sx, sy;
+        ll_to_world(t->lat[idx], t->lon[idx], s_zoom, &wx, &wy);
+        world_to_screen(wx, wy, &sx, &sy);
+        s_trail_pts[n].x = (lv_value_precise_t)sx;
+        s_trail_pts[n].y = (lv_value_precise_t)sy;
+        n++;
+    }
+    s_trail_pts[n].x = (lv_value_precise_t)cur_sx;
+    s_trail_pts[n].y = (lv_value_precise_t)cur_sy;
+    n++;
+    lv_line_set_points(s_trail, s_trail_pts, n);
+    lv_obj_set_hidden(s_trail, n < 2);
+}
+
+/* ------------------------------------------------------------------ watchlist */
+
+static bool watch_recent(const char *hex)
+{
+    int64_t now = esp_timer_get_time();
+    int free_i = 0;
+    for (int i = 0; i < WATCH_SEEN; i++) {
+        if (strcmp(s_watch_seen[i].hex, hex) == 0) {
+            if (now - s_watch_seen[i].at < WATCH_AGAIN_US) return true;
+            free_i = i;
+            break;
+        }
+        if (s_watch_seen[i].at < s_watch_seen[free_i].at) free_i = i;
+    }
+    strlcpy(s_watch_seen[free_i].hex, hex, sizeof(s_watch_seen[free_i].hex));
+    s_watch_seen[free_i].at = now;
+    return false;
+}
+
+/* mark watchlist aircraft and announce the ones that just came into range */
+static void watch_check(void)
+{
+    memset(s_watched, 0, sizeof(s_watched));
+    if (!s_cfg.watch[0]) return;
+    for (int i = 0; i < s_snap.count; i++) {
+        const aircraft_t *a = &s_snap.list[i];
+        char why[40];
+        if (!watch_match(s_cfg.watch, a, why, sizeof(why))) continue;
+        s_watched[i] = true;
+        if (a->dist_nm <= s_cfg.radius_nm + 1 && !watch_recent(a->hex)) ui_watch_alert(a, s_snap.fetched_us, why);
+    }
+}
+
 static void planes_refresh(void)
 {
     int64_t now = esp_timer_get_time();
     int sel = find_selected();
     lv_obj_set_hidden(s_sel_ring, true);
+    if (sel < 0) lv_obj_set_hidden(s_trail, true);
     for (int i = 0; i < AIRCRAFT_MAX; i++) {
         lv_obj_t *img = s_plane[i], *lbl = s_plane_lbl[i];
         if (i >= s_snap.count || (s_cfg.hide_ground && s_snap.list[i].on_ground && i != sel)) {
@@ -345,14 +464,16 @@ static void planes_refresh(void)
         if (selected) {
             lv_obj_set_pos(s_sel_ring, x - 20, y - 20);
             lv_obj_set_hidden(s_sel_ring, false);
+            trail_draw(a, sx, sy);
         }
 
-        if (s_cfg.labels || selected) {
+        bool watched = s_watched[i];
+        if (s_cfg.labels || selected || watched) {
             const char *name = ac_name(a);
             if (strcmp(lv_label_get_text(lbl), name) != 0) lv_label_set_text(lbl, name);
             lv_obj_set_pos(lbl, x + 11, y + 5);
-            lv_obj_set_style_bg_color(lbl, selected ? HEX(C_ACCENT_D) : HEX(C_BG), 0);
-            lv_obj_set_style_bg_opa(lbl, selected ? LV_OPA_COVER : LV_OPA_70, 0);
+            lv_obj_set_style_bg_color(lbl, selected ? HEX(C_ACCENT_D) : watched ? HEX(0xB45309) : HEX(C_BG), 0);
+            lv_obj_set_style_bg_opa(lbl, selected || watched ? LV_OPA_COVER : LV_OPA_70, 0);
             lv_obj_set_hidden(lbl, false);
         } else {
             lv_obj_set_hidden(lbl, true);
@@ -373,7 +494,7 @@ enum { PV_ALT, PV_SPEED, PV_TRACK, PV_VS, PV_DIST, PV_SQUAWK };
 /* route line: airport codes big and amber, status messages small and muted */
 static void route_msg(const char *msg)
 {
-    lv_obj_set_style_text_font(s_p_route, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_p_route, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_p_route, HEX(C_MUTED), 0);
     lv_label_set_text(s_p_route, msg);
     lv_obj_set_hidden(s_p_route2, true);
@@ -388,7 +509,7 @@ static void route_refresh(void)
     } else if (strcmp(r.callsign, s_sel_flight) != 0 || !r.done) {
         route_msg(LV_SYMBOL_REFRESH "  Finding route...");
     } else if (r.found) {
-        lv_obj_set_style_text_font(s_p_route, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_font(s_p_route, &ui_font_20, 0);
         lv_obj_set_style_text_color(s_p_route, HEX(C_AMBER), 0);
         lv_label_set_text_fmt(s_p_route, "%s  " LV_SYMBOL_RIGHT "  %s", r.from_code, r.to_code);
         lv_label_set_text_fmt(s_p_route2, "%s - %s", r.from_city, r.to_city);
@@ -444,6 +565,41 @@ static void attr_place(void)
     lv_obj_align(s_attr, LV_ALIGN_BOTTOM_RIGHT, open ? -PANEL_W : 0, 0);
 }
 
+/* ------------------------------------------------------------------ photo */
+
+static void photo_clear(void)
+{
+    lv_obj_set_hidden(s_p_photo, true);
+    lv_image_set_src(s_p_photo_img, NULL);
+    heap_caps_free(s_photo_px);
+    s_photo_px = NULL;
+}
+
+static void photo_refresh(void)
+{
+    photo_t p;
+    services_photo_take(&p);
+    if (!p.done || strcmp(p.hex, s_sel_hex) != 0) {
+        heap_caps_free(p.px);
+        return;
+    }
+    photo_clear();
+    if (!p.found || !p.px) return;
+    s_photo_px = p.px;
+    memset(&s_photo_dsc, 0, sizeof(s_photo_dsc));
+    s_photo_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    s_photo_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    s_photo_dsc.header.w = p.w;
+    s_photo_dsc.header.h = p.h;
+    s_photo_dsc.header.stride = p.w * 2;
+    s_photo_dsc.data_size = p.w * p.h * 2;
+    s_photo_dsc.data = (const uint8_t *)s_photo_px;
+    lv_image_set_src(s_p_photo_img, &s_photo_dsc);
+    lv_obj_set_size(s_p_photo_img, p.w, p.h);
+    lv_label_set_text_fmt(s_p_credit, "Photo: %s", p.credit[0] ? p.credit : "airport-data.com");
+    lv_obj_set_hidden(s_p_photo, false);
+}
+
 static void select_aircraft(int i)
 {
     if (i < 0) {
@@ -451,13 +607,20 @@ static void select_aircraft(int i)
         s_sel_flight[0] = 0;
         s_follow = false;
         services_track_set("");
+        services_photo_request("");
+        photo_clear();
         lv_obj_set_hidden(s_panel, true);
         attr_place();
         planes_refresh();
         return;
     }
     const aircraft_t *a = &s_snap.list[i];
-    if (strcmp(s_sel_hex, a->hex) != 0) s_follow = false;
+    if (strcmp(s_sel_hex, a->hex) != 0) {
+        s_follow = false;
+        photo_clear();
+        services_photo_request(a->hex);
+        lv_obj_scroll_to_y(s_panel, 0, LV_ANIM_OFF);
+    }
     strlcpy(s_sel_hex, a->hex, sizeof(s_sel_hex));
     services_track_set(s_sel_hex);   /* keep it in the data even if it leaves the radius */
     strlcpy(s_sel_flight, a->flight, sizeof(s_sel_flight));
@@ -469,6 +632,8 @@ static void select_aircraft(int i)
     planes_refresh();
 }
 
+static void follow_step(void);
+
 void ui_radar_debug_select(bool nearest)
 {
     if (!nearest) {
@@ -477,9 +642,29 @@ void ui_radar_debug_select(bool nearest)
     }
     int best = -1;
     for (int i = 0; i < s_snap.count; i++) {
+        if (s_snap.list[i].on_ground) continue;   /* airborne ones show a trail */
         if (best < 0 || s_snap.list[i].dist_nm < s_snap.list[best].dist_nm) best = i;
     }
-    if (best >= 0) select_aircraft(best);
+    if (best < 0) return;
+    select_aircraft(best);
+    s_follow = true;   /* centred next to the panel, so the trail is visible */
+    follow_step();
+    panel_refresh();
+}
+
+bool ui_radar_nearest(aircraft_t *out, int *count)
+{
+    int best = -1, n = 0;
+    for (int i = 0; i < s_snap.count; i++) {
+        const aircraft_t *a = &s_snap.list[i];
+        if (a->on_ground || a->dist_nm > s_cfg.radius_nm + 1) continue;
+        n++;
+        if (best < 0 || a->dist_nm < s_snap.list[best].dist_nm) best = i;
+    }
+    if (count) *count = n;
+    if (best < 0) return false;
+    *out = s_snap.list[best];
+    return true;
 }
 
 static void view_refresh(void);
@@ -626,6 +811,10 @@ static void poll_timer_cb(lv_timer_t *t)
         settings_t old = s_cfg;
         settings_get(&s_cfg);
         s_cfg_ver = settings_version();
+        if (strcmp(old.watch, s_cfg.watch) != 0) {
+            memset(s_watch_seen, 0, sizeof(s_watch_seen));   /* announce matches of the new list */
+            watch_check();
+        }
         if (old.lat != s_cfg.lat || old.lon != s_cfg.lon) {
             s_follow = false;
             center_on(s_cfg.lat, s_cfg.lon);
@@ -639,6 +828,8 @@ static void poll_timer_cb(lv_timer_t *t)
     }
     if (services_aircraft_version() != s_snap.version) {
         services_aircraft_snapshot(&s_snap);
+        trails_record();
+        watch_check();
         /* the selected aircraft is tracked, so it stays in the data while it is still reported.
          * Allow one miss: a fetch already running when it was selected won't include it yet. */
         if (s_sel_hex[0] && find_selected() < 0 && s_snap.ok) s_sel_miss++;
@@ -652,6 +843,11 @@ static void poll_timer_cb(lv_timer_t *t)
         }
         follow_step();
         info_refresh();
+    }
+    static uint32_t photo_ver;
+    if (services_photo_version() != photo_ver) {
+        photo_ver = services_photo_version();
+        if (s_sel_hex[0]) photo_refresh();
     }
     if (services_route_version() != s_route_ver) {
         s_route_ver = services_route_version();
@@ -691,7 +887,7 @@ static lv_obj_t *map_btn(lv_obj_t *parent, const char *sym, intptr_t id)
     lv_obj_set_style_pad_all(b, 0, 0);
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, sym);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(l, &ui_font_20, 0);
     lv_obj_center(l);
     lv_obj_add_event_cb(b, btn_cb, LV_EVENT_CLICKED, (void *)id);
     return b;
@@ -714,10 +910,10 @@ static lv_obj_t *stat_tile(lv_obj_t *parent, const char *key, lv_obj_t **key_out
     lv_obj_set_style_pad_hor(t, 7, 0);
     lv_obj_set_style_pad_ver(t, 3, 0);
     lv_obj_set_flex_flow(t, LV_FLEX_FLOW_COLUMN);
-    lv_obj_t *k = plain_label(t, &lv_font_montserrat_12, C_DIM);
+    lv_obj_t *k = plain_label(t, &ui_font_12, C_DIM);
     lv_label_set_text(k, key);
     if (key_out) *key_out = k;
-    lv_obj_t *v = plain_label(t, &lv_font_montserrat_14, C_TEXT);
+    lv_obj_t *v = plain_label(t, &ui_font_14, C_TEXT);
     lv_obj_set_size(v, lv_pct(100), 17);   /* fixed height: one line, then "..." */
     lv_label_set_long_mode(v, LV_LABEL_LONG_MODE_DOTS);
     return v;
@@ -751,19 +947,35 @@ static void build_panel(lv_obj_t *page)
     lv_obj_set_ext_click_area(close, 8);
     lv_obj_t *cl = lv_label_create(close);
     lv_label_set_text(cl, LV_SYMBOL_CLOSE);
-    lv_obj_set_style_text_font(cl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(cl, &ui_font_12, 0);
     lv_obj_center(cl);
     lv_obj_add_event_cb(close, panel_btn_cb, LV_EVENT_CLICKED, (void *)0);
 
-    s_p_call = plain_label(s_panel, &lv_font_montserrat_20, C_TEXT);
-    s_p_sub = plain_label(s_panel, &lv_font_montserrat_12, C_ACCENT);
+    s_p_call = plain_label(s_panel, &ui_font_20, C_TEXT);
+    s_p_sub = plain_label(s_panel, &ui_font_12, C_ACCENT);
     lv_label_set_recolor(s_p_sub, true);
     lv_obj_set_width(s_p_sub, lv_pct(100));
     lv_label_set_long_mode(s_p_sub, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_margin_top(s_p_sub, -4, 0);
-    s_p_desc = plain_label(s_panel, &lv_font_montserrat_12, C_MUTED);
+    s_p_desc = plain_label(s_panel, &ui_font_12, C_MUTED);
     lv_label_set_long_mode(s_p_desc, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_width(s_p_desc, lv_pct(100));
+
+    s_p_photo = lv_obj_create(s_panel);
+    lv_obj_remove_style_all(s_p_photo);
+    lv_obj_set_size(s_p_photo, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_p_photo, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_p_photo, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_p_photo, 2, 0);
+    lv_obj_set_scrollable(s_p_photo, false);
+    lv_obj_set_event_bubble(s_p_photo, true);
+    s_p_photo_img = lv_image_create(s_p_photo);
+    lv_obj_set_style_radius(s_p_photo_img, 8, 0);
+    lv_obj_set_style_clip_corner(s_p_photo_img, true, 0);
+    s_p_credit = plain_label(s_p_photo, &ui_font_12, C_DIM);
+    lv_obj_set_width(s_p_credit, lv_pct(100));
+    lv_label_set_long_mode(s_p_credit, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_hidden(s_p_photo, true);
 
     lv_obj_t *rc = ui_card(s_panel);
     lv_obj_set_size(rc, lv_pct(100), LV_SIZE_CONTENT);
@@ -773,10 +985,10 @@ static void build_panel(lv_obj_t *page)
     lv_obj_set_flex_flow(rc, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_border_color(rc, HEX(C_AMBER), 0);
     lv_obj_set_style_border_opa(rc, LV_OPA_30, 0);
-    s_p_route = plain_label(rc, &lv_font_montserrat_20, C_AMBER);
+    s_p_route = plain_label(rc, &ui_font_20, C_AMBER);
     lv_obj_set_width(s_p_route, lv_pct(100));
     lv_label_set_long_mode(s_p_route, LV_LABEL_LONG_MODE_DOTS);
-    s_p_route2 = plain_label(rc, &lv_font_montserrat_12, C_MUTED);
+    s_p_route2 = plain_label(rc, &ui_font_12, C_MUTED);
     lv_label_set_long_mode(s_p_route2, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_width(s_p_route2, lv_pct(100));
 
@@ -807,6 +1019,7 @@ void ui_radar_create(lv_obj_t *page)
     center_on(s_cfg.lat, s_cfg.lon);
     s_snap.list = heap_caps_calloc(AIRCRAFT_MAX, sizeof(aircraft_t), MALLOC_CAP_SPIRAM);
     strcpy(s_snap.status, "Waiting for data...");
+    s_trails = heap_caps_calloc(TRAIL_SLOTS, sizeof(trail_t), MALLOC_CAP_SPIRAM);
     make_plane_icons();
 
     lv_obj_set_scrollable(page, false);
@@ -835,7 +1048,7 @@ void ui_radar_create(lv_obj_t *page)
         lv_obj_set_style_border_opa(s_ring[i], LV_OPA_70, 0);
         lv_obj_set_clickable(s_ring[i], false);
         lv_obj_set_scrollable(s_ring[i], false);
-        s_ring_lbl[i] = plain_label(s_map, &lv_font_montserrat_12, C_ACCENT);
+        s_ring_lbl[i] = plain_label(s_map, &ui_font_12, C_ACCENT);
         lv_obj_set_style_bg_color(s_ring_lbl[i], HEX(C_BG), 0);
         lv_obj_set_style_bg_opa(s_ring_lbl[i], LV_OPA_60, 0);
         lv_obj_set_style_pad_hor(s_ring_lbl[i], 4, 0);
@@ -854,6 +1067,15 @@ void ui_radar_create(lv_obj_t *page)
     lv_obj_set_style_shadow_opa(s_home, LV_OPA_70, 0);
     lv_obj_set_clickable(s_home, false);
 
+    s_trail = lv_line_create(s_map);
+    lv_obj_set_size(s_trail, MAP_W, MAP_H);
+    lv_obj_set_style_line_width(s_trail, 3, 0);
+    lv_obj_set_style_line_color(s_trail, HEX(C_ACCENT), 0);
+    lv_obj_set_style_line_opa(s_trail, LV_OPA_80, 0);
+    lv_obj_set_style_line_rounded(s_trail, true, 0);
+    lv_obj_set_clickable(s_trail, false);
+    lv_obj_set_hidden(s_trail, true);
+
     s_sel_ring = lv_obj_create(s_map);
     lv_obj_remove_style_all(s_sel_ring);
     lv_obj_set_size(s_sel_ring, 40, 40);
@@ -868,7 +1090,7 @@ void ui_radar_create(lv_obj_t *page)
     for (int i = 0; i < AIRCRAFT_MAX; i++) {
         lv_obj_t *l = lv_label_create(s_map);
         lv_label_set_text(l, "");
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(l, &ui_font_12, 0);
         lv_obj_set_style_text_color(l, lv_color_white(), 0);
         lv_obj_set_style_bg_color(l, HEX(C_BG), 0);
         lv_obj_set_style_bg_opa(l, LV_OPA_70, 0);
@@ -890,7 +1112,7 @@ void ui_radar_create(lv_obj_t *page)
     }
 
     /* overlays */
-    s_info = plain_label(page, &lv_font_montserrat_12, C_TEXT);
+    s_info = plain_label(page, &ui_font_12, C_TEXT);
     lv_label_set_recolor(s_info, true);
     glass(s_info, LV_OPA_80);
     lv_obj_set_style_pad_hor(s_info, 12, 0);
@@ -898,7 +1120,7 @@ void ui_radar_create(lv_obj_t *page)
     lv_obj_set_style_radius(s_info, LV_RADIUS_CIRCLE, 0);
     lv_obj_align(s_info, LV_ALIGN_TOP_LEFT, 8, 8);
 
-    s_attr = plain_label(page, &lv_font_montserrat_12, C_MUTED);
+    s_attr = plain_label(page, &ui_font_12, C_MUTED);
     lv_obj_set_style_bg_color(s_attr, HEX(C_BG), 0);
     lv_obj_set_style_bg_opa(s_attr, LV_OPA_70, 0);
     lv_obj_set_style_pad_hor(s_attr, 6, 0);

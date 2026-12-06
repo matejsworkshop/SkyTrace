@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 
 typedef enum {
     UNITS_METRIC = 0,   /* m, km/h, km, °C   */
@@ -24,7 +25,13 @@ typedef struct {
     bool flip;
     bool labels;
     bool hide_ground;
+    /* added in 1.3: older stored settings keep everything above and get defaults below */
+    uint16_t clock_s;       /* clock screen after N seconds without touch, 0 = off */
+    char watch[96];         /* watchlist: types, airlines, callsigns, registrations or MIL, comma separated */
 } settings_t;
+
+/* size of the settings as stored by 1.2 and older */
+#define SETTINGS_V1_SIZE offsetof(settings_t, clock_s)
 
 void settings_init(void);
 /* Thread-safe copy of the current settings */

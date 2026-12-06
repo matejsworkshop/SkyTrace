@@ -5,6 +5,8 @@
 #   git push origin v1.2.0
 #
 # The tag sets the firmware version (PROJECT_VER), which the devices compare with their own.
+# The release notes are the commit messages since the previous tag; devices show them under
+# "What's new" before installing.
 name: Release
 
 on:
@@ -19,12 +21,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history, for the release notes
 
       - name: Set the firmware version from the tag
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           sed -i "s/^set(PROJECT_VER .*/set(PROJECT_VER \"${VERSION}\")/" CMakeLists.txt
           grep -n "PROJECT_VER" CMakeLists.txt
+
+      - name: Write the release notes
+        run: |
+          PREV=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          RANGE="${PREV:+${PREV}..}${GITHUB_REF_NAME}"
+          # commit subjects as bullets, with the "- ..." lines of the commit bodies under them
+          git log --no-merges --reverse --format='%x1e%s%n%b' "$RANGE" \
+            | awk 'BEGIN{RS="\036"} NF {n=split($0, l, "\n"); print "- " l[1];
+                   for (i = 2; i <= n; i++) if (l[i] ~ /^- /) print "  " l[i]}' > notes.md
+          cat notes.md
 
       - name: Build
         uses: espressif/esp-idf-ci-action@v1
@@ -36,4 +50,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: build/SkyTrace.bin
-          generate_release_notes: true
+          body_path: notes.md

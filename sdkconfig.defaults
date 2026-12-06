@@ -52,3 +52,7 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Firmware updates from GitHub releases: "owner/name" of the public repository
 CONFIG_SKYTRACE_GITHUB_REPO="matejsworkshop/SkyTrace"
+
+# Montserrat as TrueType for characters the built-in fonts lack (accents, Cyrillic, ...)
+CONFIG_LV_USE_TINY_TTF=y
+CONFIG_LV_TINY_TTF_CACHE_GLYPH_CNT=256

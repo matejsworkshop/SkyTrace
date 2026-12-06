@@ -34,6 +34,8 @@ static geo_result_t s_geo[GEO_MAX];
 
 static const uint16_t s_refresh_opts[] = { 5, 10, 15, 30, 60 };
 static const uint16_t s_dim_opts[] = { 0, 60, 300, 900, 1800 };
+static const uint16_t s_clock_opts[] = { 0, 60, 120, 300, 600 };
+static lv_obj_t *s_watch_ta;
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -74,7 +76,7 @@ static lv_obj_t *section(const char *title, const char *icon)
     lv_obj_set_style_pad_top(badge, 7, 0);
     lv_obj_t *t = lv_label_create(h);
     lv_label_set_text(t, title);
-    lv_obj_set_style_text_font(t, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(t, &ui_font_16, 0);
     lv_obj_set_style_text_color(t, HEX(C_TEXT), 0);
     return c;
 }
@@ -465,6 +467,24 @@ static void dim_cb(lv_event_t *e)
     display_set_dim_timeout(s_dim_opts[i]);
 }
 
+static void set_clock(settings_t *c, intptr_t v) { c->clock_s = s_clock_opts[v]; }
+static void clock_cb(lv_event_t *e)
+{
+    cfg_edit(set_clock, lv_dropdown_get_selected(lv_event_get_target_obj(e)));
+}
+
+/* watchlist: saved when the keyboard closes or the field loses focus */
+static void set_watch(settings_t *c, intptr_t v) { strlcpy(c->watch, (const char *)v, sizeof(c->watch)); }
+static void watch_cb(lv_event_t *e)
+{
+    settings_t c;
+    settings_get(&c);
+    const char *txt = lv_textarea_get_text(s_watch_ta);
+    if (strcmp(c.watch, txt) == 0) return;
+    cfg_edit(set_watch, (intptr_t)txt);
+    ui_toast(txt[0] ? LV_SYMBOL_EYE_OPEN "  Watchlist saved" : "Watchlist cleared");
+}
+
 static void set_flip(settings_t *c, intptr_t v) { c->flip = v; }
 static void flip_cb(lv_event_t *e)
 {
@@ -521,7 +541,7 @@ static void sys_refresh(void)
 static void gh_refresh(void)
 {
     if (!s_gh_info) return;
-    ota_status_t st;
+    static ota_status_t st;   /* large (release notes): not on the stack */
     ota_get_status(&st);
     const char *cur = esp_app_get_description()->version;
     bool busy = st.state == OTA_RECEIVING || st.state == OTA_DONE;
@@ -559,9 +579,10 @@ static void gh_cb(lv_event_t *e)
         ui_toast("Connect to Wi-Fi first");
         return;
     }
-    ota_status_t st;
+    static ota_status_t st;
     ota_get_status(&st);
-    ota_github_check(st.gh_state == OTA_GH_AVAILABLE);   /* install re-checks first */
+    if (st.gh_state == OTA_GH_AVAILABLE) ui_update_prompt();   /* shows what's new, Install re-checks first */
+    else ota_github_check(false);
     gh_refresh();
 }
 
@@ -674,6 +695,23 @@ void ui_settings_create(lv_obj_t *page)
     toggle(kv_row(sec, "Show callsign labels", NULL), c.labels, labels_cb);
     toggle(kv_row(sec, "Hide aircraft on ground", NULL), c.hide_ground, ground_cb);
 
+    /* Watchlist */
+    sec = section("Watchlist", LV_SYMBOL_EYE_OPEN);
+    lv_obj_t *wh = lv_label_create(sec);
+    lv_obj_set_width(wh, lv_pct(100));
+    lv_label_set_long_mode(wh, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_font(wh, &ui_font_12, 0);
+    lv_obj_set_style_text_color(wh, HEX(C_MUTED), 0);
+    lv_label_set_text(wh, "Get a pop-up when one of these comes into range. Separate entries with commas: "
+                          "aircraft types (A388, B748), airlines (BAW, RYR), flights (DLH4AB), "
+                          "registrations (OE-LAA) or MIL for any military aircraft.");
+    s_watch_ta = textarea(sec, "e.g. A388, B748, MIL", LV_KEYBOARD_MODE_TEXT_UPPER, sizeof(c.watch) - 1);
+    lv_obj_set_width(s_watch_ta, lv_pct(100));
+    lv_obj_set_flex_grow(s_watch_ta, 0);
+    lv_textarea_set_text(s_watch_ta, c.watch);
+    lv_obj_add_event_cb(s_watch_ta, watch_cb, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(s_watch_ta, watch_cb, LV_EVENT_DEFOCUSED, NULL);
+
     /* Display */
     sec = section("Display & units", LV_SYMBOL_IMAGE);
     s_bright_lbl = value_row(sec, "Brightness");
@@ -683,12 +721,15 @@ void ui_settings_create(lv_obj_t *page)
     int di = 0;
     for (int i = 0; i < 5; i++) if (s_dim_opts[i] == c.dim_s) di = i;
     dropdown(kv_row(sec, "Dim when idle", NULL), "Never\nAfter 1 min\nAfter 5 min\nAfter 15 min\nAfter 30 min", di, dim_cb);
+    int ci = 0;
+    for (int i = 0; i < 5; i++) if (s_clock_opts[i] == c.clock_s) ci = i;
+    dropdown(kv_row(sec, "Clock screen", NULL), "Never\nAfter 1 min\nAfter 2 min\nAfter 5 min\nAfter 10 min", ci, clock_cb);
     toggle(kv_row(sec, "Rotate screen 180" "\xC2\xB0", NULL), c.flip, flip_cb);
 
     /* System */
     sec = section("System", LV_SYMBOL_SETTINGS);
     s_sys_info = lv_label_create(sec);
-    lv_obj_set_style_text_font(s_sys_info, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_sys_info, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_sys_info, HEX(C_MUTED), 0);
     lv_obj_set_style_text_line_space(s_sys_info, 3, 0);
     sys_refresh();
@@ -699,7 +740,7 @@ void ui_settings_create(lv_obj_t *page)
     lv_label_set_recolor(s_gh_info, true);
     lv_obj_set_width(s_gh_info, lv_pct(100));
     lv_label_set_long_mode(s_gh_info, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_style_text_font(s_gh_info, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_gh_info, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_gh_info, HEX(C_MUTED), 0);
     lv_obj_set_style_margin_top(s_gh_info, -4, 0);
     gh_refresh();
@@ -710,9 +751,4 @@ void ui_settings_create(lv_obj_t *page)
     ui_btn_danger(rb);
 
     lv_timer_create(timer_cb, 250, NULL);
-}
-
-void ui_settings_debug_scroll(int dy)
-{
-    lv_obj_scroll_by_bounded(s_page, 0, -dy, LV_ANIM_OFF);
 }

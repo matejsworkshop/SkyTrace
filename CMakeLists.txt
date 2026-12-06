@@ -3,5 +3,5 @@
 cmake_minimum_required(VERSION 3.22)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-set(PROJECT_VER "1.1.0")      # shown in Settings; release builds take it from the git tag
+set(PROJECT_VER "1.3.0")      # shown in Settings; release builds take it from the git tag
 project(SkyTrace)

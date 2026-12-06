@@ -34,6 +34,7 @@ typedef struct {
     ota_gh_state_t gh_state;
     char gh_version[32];   /* latest release version (when known) */
     char gh_msg[64];       /* error text for OTA_GH_ERROR */
+    char gh_notes[640];    /* "What's new" of the latest release (plain text, may be empty) */
     int gh_seq;            /* increments when a check finishes */
     bool gh_auto;          /* the last check was an automatic one (power-on or daily) */
 } ota_status_t;
@@ -46,5 +47,7 @@ void ota_get_status(ota_status_t *out);
 /* Check the latest GitHub release in the background; with install, also download and install it
  * if it is newer. */
 void ota_github_check(bool install);
+/* debug console only: pretend a release 9.9.9 with sample notes was found (Install would fail) */
+void ota_debug_fake_release(void);
 /* "owner/name", or "" when GitHub updates are off */
 const char *ota_github_repo(void);

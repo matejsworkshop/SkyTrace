@@ -1,4 +1,5 @@
 #include "wx_icon.h"
+#include "ui_fonts.h"
 
 typedef enum { WX_CLEAR, WX_PARTLY, WX_CLOUDY, WX_FOG, WX_DRIZZLE, WX_RAIN, WX_SHOWERS, WX_SNOW, WX_THUNDER } wx_kind_t;
 
@@ -190,7 +191,7 @@ void wx_icon_set(lv_obj_t *icon, int code, bool is_day)
         lv_obj_t *l = lv_label_create(icon);
         lv_label_set_text(l, LV_SYMBOL_CHARGE);
         lv_obj_set_style_text_color(l, C_SUN, 0);
-        lv_obj_set_style_text_font(l, s >= 64 ? &lv_font_montserrat_28 : s >= 36 ? &lv_font_montserrat_16 : &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(l, s >= 64 ? &ui_font_28 : s >= 36 ? &ui_font_16 : &ui_font_12, 0);
         lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, 0);
         break;
     }

@@ -19,6 +19,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 0.5.3
+  espressif/esp_jpeg:
+    component_hash: 47d19eac5f76fac06798c04f4d2579c7ab26fd33280ed10f43d8895175376bdf
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.3.2
   espressif/esp_lcd_axs15231b:
     component_hash: 219ffd6454b4df7b32f2fb980f4df0cdd010730c1eaff02f4abd3a68abc9df6c
     dependencies:
@@ -84,9 +94,10 @@ dependencies:
     version: 9.6.0~1
 direct_dependencies:
 - espressif/cjson
+- espressif/esp_jpeg
 - espressif/esp_lcd_axs15231b
 - idf
 - lvgl/lvgl
-manifest_hash: 86e2779f8ba9bda143bbe5b830d18cd9685d106c3011f0ee101e028cf91733e1
+manifest_hash: dc2f58e7e2ea25fded92789e7396e9be2817d89dfa3801cbb65a63c2306e1e51
 target: esp32s3
 version: 3.0.0

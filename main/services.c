@@ -2,6 +2,8 @@
 #include "settings.h"
 #include "wifi_mgr.h"
 #include "http_util.h"
+#include "daystats.h"
+#include "jpeg_decoder.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -55,6 +57,11 @@ static route_t s_route;
 static char s_route_req[10];
 static volatile bool s_route_pending;
 static volatile uint32_t s_route_version;
+
+static photo_t s_photo;
+static char s_photo_req[8];
+static volatile bool s_photo_pending;
+static volatile uint32_t s_photo_version;
 
 static geo_result_t s_geo[GEO_MAX];
 static int s_geo_count;
@@ -236,7 +243,7 @@ static int fetch_list(http_session_t *sess, http_buf_t *buf, const settings_t *c
 static void fetch_aircraft(http_session_t *sess, http_buf_t *buf, const settings_t *cfg)
 {
     char url[160];
-    snprintf(url, sizeof(url), "https://opendata.adsb.fi/api/v2/lat/%.4f/lon/%.4f/dist/%u",
+    snprintf(url, sizeof(url), "https://opendata.adsb.fi/api/v3/lat/%.4f/lon/%.4f/dist/%u",
              cfg->lat, cfg->lon, cfg->radius_nm);
     int status;
     adsb_gate();
@@ -276,6 +283,7 @@ static void fetch_aircraft(http_session_t *sess, http_buf_t *buf, const settings
         if (cnt > AIRCRAFT_MAX) qsort(tmp, cnt, sizeof(aircraft_t), cmp_dist);
     }
     cJSON_Delete(root);
+    if (tmp) daystats_add(tmp, cnt);   /* only aircraft inside the radius, before the tracked one is added */
 
     int used = cnt > AIRCRAFT_MAX ? AIRCRAFT_MAX : cnt;
     if (tmp) {
@@ -713,6 +721,131 @@ void services_route_get(route_t *out)
     unlock();
 }
 
+/* ------------------------------------------------------------------ photo */
+
+static bool photo_wanted(const char *hex)
+{
+    lock();
+    bool same = strcmp(s_photo_req, hex) == 0;
+    unlock();
+    return same;
+}
+
+/* RGB888 (w x h) -> RGB565 (PHOTO_W wide, height to keep the aspect, at most PHOTO_MAX_H), bilinear */
+static uint16_t *photo_scale(const uint8_t *src, int w, int h, int *ow, int *oh)
+{
+    int dw = PHOTO_W, dh = h * PHOTO_W / w;
+    if (dh > PHOTO_MAX_H) {
+        dh = PHOTO_MAX_H;
+        dw = w * PHOTO_MAX_H / h;
+    }
+    uint16_t *dst = heap_caps_malloc(dw * dh * 2, MALLOC_CAP_SPIRAM);
+    if (!dst) return NULL;
+    for (int y = 0; y < dh; y++) {
+        float fy = (y + 0.5f) * h / dh - 0.5f;
+        if (fy < 0) fy = 0;
+        int y0 = (int)fy, y1 = y0 + 1 < h ? y0 + 1 : y0;
+        float ty = fy - y0;
+        for (int x = 0; x < dw; x++) {
+            float fx = (x + 0.5f) * w / dw - 0.5f;
+            if (fx < 0) fx = 0;
+            int x0 = (int)fx, x1 = x0 + 1 < w ? x0 + 1 : x0;
+            float tx = fx - x0;
+            const uint8_t *a = &src[(y0 * w + x0) * 3], *b = &src[(y0 * w + x1) * 3];
+            const uint8_t *c = &src[(y1 * w + x0) * 3], *d = &src[(y1 * w + x1) * 3];
+            int rgb[3];
+            for (int k = 0; k < 3; k++) {
+                float top = a[k] + (b[k] - a[k]) * tx, bot = c[k] + (d[k] - c[k]) * tx;
+                rgb[k] = (int)(top + (bot - top) * ty + 0.5f);
+            }
+            dst[y * dw + x] = (uint16_t)(((rgb[0] & 0xF8) << 8) | ((rgb[1] & 0xFC) << 3) | (rgb[2] >> 3));
+        }
+    }
+    *ow = dw;
+    *oh = dh;
+    return dst;
+}
+
+static void fetch_photo(http_buf_t *buf, const char *hex)
+{
+    photo_t p = { 0 };
+    strlcpy(p.hex, hex, sizeof(p.hex));
+    p.done = true;
+
+    char url[160], img_url[160] = "";
+    snprintf(url, sizeof(url), "https://airport-data.com/api/ac_thumb.json?m=%s&n=1", hex);
+    http_session_t sess = { 0 };
+    int status;
+    if (http_get(&sess, url, buf, &status) == ESP_OK) {
+        cJSON *root = cJSON_ParseWithLength(buf->data, buf->len);
+        const cJSON *first = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(root, "data"), 0);
+        jstr(first, "image", img_url, sizeof(img_url));
+        jstr(first, "photographer", p.credit, sizeof(p.credit));
+        cJSON_Delete(root);
+    }
+    if (img_url[0] && photo_wanted(hex) && http_get(&sess, img_url, buf, &status) == ESP_OK) {
+        esp_jpeg_image_cfg_t cfg = {
+            .indata = (uint8_t *)buf->data,
+            .indata_size = buf->len,
+            .out_format = JPEG_IMAGE_FORMAT_RGB888,
+            .out_scale = JPEG_IMAGE_SCALE_0,
+        };
+        esp_jpeg_image_output_t info;
+        if (esp_jpeg_get_image_info(&cfg, &info) == ESP_OK && info.width >= 16 && info.height >= 16 &&
+            info.width <= 1024 && info.height <= 1024) {
+            size_t sz = (size_t)info.width * info.height * 3;
+            uint8_t *rgb = heap_caps_malloc(sz, MALLOC_CAP_SPIRAM);
+            cfg.outbuf = rgb;
+            cfg.outbuf_size = sz;
+            if (rgb && esp_jpeg_decode(&cfg, &info) == ESP_OK) {
+                p.px = photo_scale(rgb, info.width, info.height, &p.w, &p.h);
+                p.found = p.px != NULL;
+            } else {
+                ESP_LOGW(TAG, "photo %s: can't decode", hex);   /* e.g. progressive JPEG */
+            }
+            heap_caps_free(rgb);
+        }
+    }
+    http_session_close(&sess);
+    if (!p.found) p.credit[0] = 0;
+
+    lock();
+    if (strcmp(s_photo_req, hex) == 0) {
+        heap_caps_free(s_photo.px);   /* never taken */
+        s_photo = p;
+        s_photo_version++;
+        p.px = NULL;
+    }
+    unlock();
+    heap_caps_free(p.px);             /* no longer wanted */
+    ESP_LOGI(TAG, "photo %s: %s", hex, p.found ? "found" : "none");
+}
+
+void services_photo_request(const char *hex)
+{
+    lock();
+    if (strcmp(s_photo_req, hex) != 0) {
+        strlcpy(s_photo_req, hex, sizeof(s_photo_req));
+        heap_caps_free(s_photo.px);
+        memset(&s_photo, 0, sizeof(s_photo));
+        strlcpy(s_photo.hex, hex, sizeof(s_photo.hex));
+        s_photo_pending = hex[0] != 0;
+        s_photo_version++;
+    }
+    unlock();
+    wake();
+}
+
+uint32_t services_photo_version(void) { return s_photo_version; }
+
+void services_photo_take(photo_t *out)
+{
+    lock();
+    *out = s_photo;
+    s_photo.px = NULL;
+    unlock();
+}
+
 /* ------------------------------------------------------------------ geocode */
 
 static void fetch_geocode(http_buf_t *buf, const char *query)
@@ -836,6 +969,14 @@ static void services_task(void *arg)
             unlock();
             if (cs[0]) fetch_route(&buf, cs);
         }
+        if (s_photo_pending) {
+            char hex[8];
+            lock();
+            strlcpy(hex, s_photo_req, sizeof(hex));
+            s_photo_pending = false;
+            unlock();
+            if (hex[0]) fetch_photo(&buf, hex);
+        }
         if (s_geo_pending) {
             char q[64];
             lock();
@@ -880,6 +1021,7 @@ void services_start(void)
     cJSON_InitHooks(&hooks);
 
     tz_restore();
+    daystats_init();
     s_mtx = xSemaphoreCreateMutex();
     s_ac = heap_caps_calloc(AIRCRAFT_MAX, sizeof(aircraft_t), MALLOC_CAP_SPIRAM);
     s_em = heap_caps_calloc(EMERG_MAX, sizeof(aircraft_t), MALLOC_CAP_SPIRAM);

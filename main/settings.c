@@ -35,6 +35,8 @@ static void defaults(settings_t *c)
     c->flip = false;
     c->labels = true;
     c->hide_ground = false;
+    c->clock_s = 300;
+    c->watch[0] = 0;
 }
 
 static void save_locked(void)
@@ -59,8 +61,11 @@ void settings_init(void)
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
         blob_t b;
         size_t len = sizeof(b);
-        if (nvs_get_blob(h, "cfg", &b, &len) == ESP_OK && len == sizeof(b) && b.ver == SETTINGS_BLOB_VER) {
-            s_cfg = b.cfg;
+        /* a blob from an older version is shorter: keep its fields, defaults for the new ones */
+        const size_t v1_len = offsetof(blob_t, cfg) + SETTINGS_V1_SIZE;
+        if (nvs_get_blob(h, "cfg", &b, &len) == ESP_OK && len >= v1_len && b.ver == SETTINGS_BLOB_VER) {
+            memcpy(&s_cfg, &b.cfg, len == sizeof(b) ? sizeof(s_cfg) : SETTINGS_V1_SIZE);
+            s_cfg.watch[sizeof(s_cfg.watch) - 1] = 0;
             s_cfg.ssid[sizeof(s_cfg.ssid) - 1] = 0;
             s_cfg.pass[sizeof(s_cfg.pass) - 1] = 0;
             s_cfg.loc_name[sizeof(s_cfg.loc_name) - 1] = 0;

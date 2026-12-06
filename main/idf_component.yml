@@ -3,3 +3,4 @@ dependencies:
   lvgl/lvgl: "^9.4"
   espressif/esp_lcd_axs15231b: "*"
   espressif/cjson: "*"
+  espressif/esp_jpeg: "^1.3"

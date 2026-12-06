@@ -103,20 +103,20 @@ static void add_card(int i, const settings_t *cfg)
     lv_obj_set_style_border_width(bd, 1, 0);
     lv_obj_set_event_bubble(bd, true);
     bool sq = KIND[k].squawk[0] && strcmp(a->squawk, KIND[k].squawk) == 0;
-    lv_obj_t *code = lbl(bd, sq ? &lv_font_montserrat_16 : &lv_font_montserrat_14, col);
+    lv_obj_t *code = lbl(bd, sq ? &ui_font_16 : &ui_font_14, col);
     lv_label_set_text(code, sq ? a->squawk : KIND[k].word);
     lv_obj_center(code);
 
     /* who and why */
-    lv_obj_t *name = lbl(c, &lv_font_montserrat_16, C_TEXT);
+    lv_obj_t *name = lbl(c, &ui_font_16, C_TEXT);
     lv_label_set_text(name, ac_name(a));
     lv_obj_set_pos(name, 84, 5);
-    lv_obj_t *why = lbl(c, &lv_font_montserrat_12, col);
+    lv_obj_t *why = lbl(c, &ui_font_12, col);
     lv_label_set_text(why, KIND[k].label);
     lv_obj_set_pos(why, 84, 25);
     lv_obj_set_size(why, 152, 15);      /* fixed height: one line, then "..." */
     lv_label_set_long_mode(why, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_t *what = lbl(c, &lv_font_montserrat_12, C_DIM);
+    lv_obj_t *what = lbl(c, &ui_font_12, C_DIM);
     snprintf(b, sizeof(b), "%s%s%s", a->reg, (a->reg[0] && a->type[0]) ? "  |  " : "", a->type);
     lv_label_set_text(what, b[0] ? b : a->hex);
     lv_obj_set_pos(what, 84, 41);
@@ -124,15 +124,15 @@ static void add_card(int i, const settings_t *cfg)
     lv_label_set_long_mode(what, LV_LABEL_LONG_MODE_DOTS);
 
     /* altitude, speed, distance from home */
-    lv_obj_t *alt = lbl(c, &lv_font_montserrat_14, C_TEXT);
+    lv_obj_t *alt = lbl(c, &ui_font_14, C_TEXT);
     if (a->has_alt) fmt_altitude(b, sizeof(b), cfg->units, a->alt_ft, a->on_ground);
     else strcpy(b, "-");
     lv_label_set_text(alt, b);
-    lv_obj_t *spd = lbl(c, &lv_font_montserrat_12, C_MUTED);
+    lv_obj_t *spd = lbl(c, &ui_font_12, C_MUTED);
     if (a->has_gs) fmt_speed(b, sizeof(b), cfg->units, a->gs_kt);
     else strcpy(b, "-");
     lv_label_set_text(spd, b);
-    lv_obj_t *dist = lbl(c, &lv_font_montserrat_12, C_MUTED);
+    lv_obj_t *dist = lbl(c, &ui_font_12, C_MUTED);
     fmt_distance(d, sizeof(d), cfg->units, a->dist_nm);
     lv_label_set_text_fmt(dist, "%s %s", d, compass16(a->bearing));
     lv_obj_t *col_r[] = { alt, spd, dist };
@@ -224,11 +224,11 @@ void ui_emergency_create(lv_obj_t *page)
     lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
 
     /* header */
-    lv_obj_t *title = lbl(page, &lv_font_montserrat_20, C_TEXT);
+    lv_obj_t *title = lbl(page, &ui_font_20, C_TEXT);
     lv_label_set_recolor(title, true);
     lv_label_set_text(title, "#EF4444 " LV_SYMBOL_WARNING "#  Emergencies");
     lv_obj_set_pos(title, 14, 13);
-    s_status = lbl(page, &lv_font_montserrat_12, C_MUTED);
+    s_status = lbl(page, &ui_font_12, C_MUTED);
     lv_label_set_recolor(s_status, true);
     lv_obj_align(s_status, LV_ALIGN_TOP_RIGHT, -54, 19);
     lv_obj_t *rb = lv_button_create(page);
@@ -261,7 +261,7 @@ void ui_emergency_create(lv_obj_t *page)
     lv_obj_set_flex_align(s_empty, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(s_empty, 10, 0);
     lv_obj_set_clickable(s_empty, false);
-    lv_obj_t *ok = lbl(s_empty, &lv_font_montserrat_28, C_OK);
+    lv_obj_t *ok = lbl(s_empty, &ui_font_28, C_OK);
     lv_label_set_text(ok, LV_SYMBOL_OK);
     lv_obj_set_size(ok, 64, 64);
     lv_obj_set_style_radius(ok, LV_RADIUS_CIRCLE, 0);
@@ -269,9 +269,9 @@ void ui_emergency_create(lv_obj_t *page)
     lv_obj_set_style_bg_opa(ok, LV_OPA_20, 0);
     lv_obj_set_style_text_align(ok, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_pad_top(ok, 17, 0);
-    lv_obj_t *t1 = lbl(s_empty, &lv_font_montserrat_16, C_TEXT);
+    lv_obj_t *t1 = lbl(s_empty, &ui_font_16, C_TEXT);
     lv_label_set_text(t1, "No active emergencies");
-    lv_obj_t *t2 = lbl(s_empty, &lv_font_montserrat_12, C_MUTED);
+    lv_obj_t *t2 = lbl(s_empty, &ui_font_12, C_MUTED);
     lv_label_set_text(t2, "Squawks 7500, 7600 and 7700 are checked\nworldwide every 30 seconds.");
     lv_obj_set_style_text_align(t2, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_hidden(s_empty, true);
