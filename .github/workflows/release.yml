@@ -1,0 +1,39 @@
+# Builds the firmware when a version tag is pushed and publishes it as a GitHub release.
+# Devices with CONFIG_SKYTRACE_GITHUB_REPO set to this repository pick it up from there.
+#
+#   git tag v1.2.0
+#   git push origin v1.2.0
+#
+# The tag sets the firmware version (PROJECT_VER), which the devices compare with their own.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write          # create the release and upload the firmware
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set the firmware version from the tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "s/^set(PROJECT_VER .*/set(PROJECT_VER \"${VERSION}\")/" CMakeLists.txt
+          grep -n "PROJECT_VER" CMakeLists.txt
+
+      - name: Build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.1.1
+          target: esp32s3
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/SkyTrace.bin
+          generate_release_notes: true

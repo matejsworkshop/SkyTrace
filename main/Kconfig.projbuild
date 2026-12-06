@@ -1,0 +1,14 @@
+menu "SkyTrace"
+
+    config SKYTRACE_GITHUB_REPO
+        string "GitHub repository for firmware updates (owner/name)"
+        default ""
+        help
+            The device checks the latest release of this public repository for a newer
+            firmware, e.g. "octocat/SkyTrace". Leave empty to turn GitHub updates off.
+
+    config SKYTRACE_GITHUB_ASSET
+        string "Firmware file attached to each release"
+        default "SkyTrace.bin"
+
+endmenu
