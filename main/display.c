@@ -85,6 +85,10 @@ static spi_device_handle_t s_spi;
 static esp_lcd_touch_handle_t s_touch;
 static lv_display_t *s_disp;
 static uint16_t *s_fb;                    /* LVGL landscape frame buffer (PSRAM) */
+static uint16_t *s_tx;                    /* copy being sent to the panel, so LVGL can go on drawing */
+static SemaphoreHandle_t s_tx_free;       /* given while no send is running */
+static TaskHandle_t s_tx_task;
+static bool s_tx_held;                    /* this frame's copy has started (s_tx_free taken) */
 static uint16_t *s_strip[2];              /* DMA strip buffers (internal RAM) */
 static spi_transaction_ext_t s_trans[2];
 static SemaphoreHandle_t s_lvgl_mutex;
@@ -214,25 +218,27 @@ static void lcd_init(void)
 /* Rotate n physical rows starting at py0 from the landscape frame buffer, byte-swapped */
 static void fill_strip(uint16_t *dst, int py0, int n)
 {
-    const uint16_t *fb = s_fb;
+    /* The frame buffer is read row by row (PSRAM is slow for strided reads); the scattered
+     * writes go to the strip in internal RAM, which is cheap. */
+    const uint16_t *fb = s_tx;
     if (!s_flip) {
         /* panel (px,py) <- ui (x = py, y = UI_H-1-px) */
-        for (int py = py0; py < py0 + n; py++) {
-            const uint16_t *src = fb + (UI_H - 1) * UI_W + py;
-            for (int px = 0; px < LCD_NATIVE_W; px++) {
-                uint16_t c = *src;
-                *dst++ = (uint16_t)((c >> 8) | (c << 8));
-                src -= UI_W;
+        for (int y = 0; y < UI_H; y++) {
+            const uint16_t *src = fb + y * UI_W + py0;
+            uint16_t *d = dst + (UI_H - 1 - y);
+            for (int j = 0; j < n; j++) {
+                uint16_t c = src[j];
+                d[j * LCD_NATIVE_W] = (uint16_t)((c >> 8) | (c << 8));
             }
         }
     } else {
         /* panel (px,py) <- ui (x = UI_W-1-py, y = px) */
-        for (int py = py0; py < py0 + n; py++) {
-            const uint16_t *src = fb + (UI_W - 1 - py);
-            for (int px = 0; px < LCD_NATIVE_W; px++) {
-                uint16_t c = *src;
-                *dst++ = (uint16_t)((c >> 8) | (c << 8));
-                src += UI_W;
+        for (int y = 0; y < UI_H; y++) {
+            const uint16_t *src = fb + y * UI_W + (UI_W - 1 - py0);
+            uint16_t *d = dst + y;
+            for (int j = 0; j < n; j++) {
+                uint16_t c = src[-j];
+                d[j * LCD_NATIVE_W] = (uint16_t)((c >> 8) | (c << 8));
             }
         }
     }
@@ -281,16 +287,64 @@ static void send_frame(void)
     cs_high();
 }
 
+/* timing for the debug console (P) */
+static struct {
+    uint32_t frames, loops;
+    int64_t send_us, send_max_us, loop_us, loop_max_us;
+} s_perf;
+
+void display_perf_report(void)
+{
+    if (!s_perf.frames) s_perf.frames = 1;
+    if (!s_perf.loops) s_perf.loops = 1;
+    ESP_LOGI(TAG, "perf: %lu frames, send avg %lld ms max %lld ms | lv_timer_handler avg %lld ms max %lld ms (%lu calls)",
+             (unsigned long)s_perf.frames, s_perf.send_us / s_perf.frames / 1000, s_perf.send_max_us / 1000,
+             s_perf.loop_us / s_perf.loops / 1000, s_perf.loop_max_us / 1000, (unsigned long)s_perf.loops);
+    ESP_LOGI(TAG, "heap: internal free %u KB (lowest %u KB), largest block %u KB, PSRAM free %u KB",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    memset(&s_perf, 0, sizeof(s_perf));
+}
+
+/* Sending a frame takes about 24 ms (the QSPI link is the limit). Instead of making LVGL wait,
+ * the changed areas are copied to s_tx and another task on the other core sends that. */
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+    if (!s_tx_held) {
+        xSemaphoreTake(s_tx_free, portMAX_DELAY);   /* the previous frame must be out first */
+        s_tx_held = true;
+    }
+    int32_t x1 = LV_MAX(area->x1, 0), x2 = LV_MIN(area->x2, UI_W - 1);
+    int32_t y1 = LV_MAX(area->y1, 0), y2 = LV_MIN(area->y2, UI_H - 1);
+    if (x1 <= x2) {
+        size_t bytes = (size_t)(x2 - x1 + 1) * sizeof(uint16_t);
+        for (int32_t y = y1; y <= y2; y++) memcpy(&s_tx[y * UI_W + x1], &s_fb[y * UI_W + x1], bytes);
+    }
     if (lv_display_flush_is_last(disp)) {
+        s_tx_held = false;
+        xTaskNotifyGive(s_tx_task);
+    }
+    lv_display_flush_ready(disp);
+}
+
+static void tx_task(void *arg)
+{
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        int64_t t0 = esp_timer_get_time();
         send_frame();
+        int64_t dt = esp_timer_get_time() - t0;
+        s_perf.frames++;
+        s_perf.send_us += dt;
+        if (dt > s_perf.send_max_us) s_perf.send_max_us = dt;
         if (!s_bl_ready) {
             s_bl_ready = true;
             backlight_apply(s_brightness);
         }
+        xSemaphoreGive(s_tx_free);
     }
-    lv_display_flush_ready(disp);
 }
 
 static void touch_init(void)
@@ -367,7 +421,12 @@ static void lvgl_task(void *arg)
     for (;;) {
         uint32_t wait = 5;
         if (lvgl_lock(-1)) {
+            int64_t t0 = esp_timer_get_time();
             wait = lv_timer_handler();
+            int64_t dt = esp_timer_get_time() - t0;
+            s_perf.loops++;
+            s_perf.loop_us += dt;
+            if (dt > s_perf.loop_max_us) s_perf.loop_max_us = dt;
             /* auto-dim */
             uint32_t inactive = lv_display_get_inactive_time(s_disp);
             bool dim = s_dim_timeout_s && inactive > s_dim_timeout_s * 1000u;
@@ -400,6 +459,12 @@ void display_init(void)
     s_fb = heap_caps_aligned_alloc(64, fb_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     assert(s_fb);
     memset(s_fb, 0, fb_size);
+    s_tx = heap_caps_aligned_alloc(64, fb_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    assert(s_tx);
+    memset(s_tx, 0, fb_size);
+    s_tx_free = xSemaphoreCreateBinary();
+    xSemaphoreGive(s_tx_free);
+    xTaskCreatePinnedToCore(tx_task, "lcd_tx", 4096, NULL, 5, &s_tx_task, 0);
 
     lv_init();
     lv_tick_set_cb(tick_cb);

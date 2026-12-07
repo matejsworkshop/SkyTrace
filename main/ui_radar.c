@@ -27,7 +27,7 @@
 #define RINGS       4
 #define PANEL_W     196
 #define MASK_SZ     24
-#define ICON_SZ     (MASK_SZ + 2)      /* mask plus a 1 px outline */
+#define ICON_ANGLES 36                 /* pre-rotated headings, 10 degrees apart */
 #define ALT_BANDS   10
 #define DRAG_SLOP   8
 #define TRAIL_N     90         /* positions kept per aircraft (15 min at a 10 s update interval) */
@@ -38,7 +38,8 @@
 /* ------------------------------------------------------------------ state */
 static lv_obj_t *s_map;
 static lv_obj_t *s_tile_img[TILE_OBJS];
-static lv_obj_t *s_ring[RINGS], *s_ring_lbl[RINGS];
+static lv_obj_t *s_rings, *s_ring_lbl[RINGS];   /* rings are drawn as visible line segments */
+static int32_t s_ring_cx, s_ring_cy, s_ring_r[RINGS];
 static lv_obj_t *s_home, *s_sel_ring;
 static lv_obj_t *s_plane[AIRCRAFT_MAX], *s_plane_lbl[AIRCRAFT_MAX];
 static lv_obj_t *s_info, *s_attr;
@@ -63,6 +64,7 @@ static char s_sel_flight[10];
 static bool s_follow;
 static int s_sel_miss;      /* consecutive snapshots without the selected aircraft */
 static bool s_watched[AIRCRAFT_MAX];   /* matches the watchlist (amber label) */
+static uint8_t s_lbl_look[AIRCRAFT_MAX];   /* label colours set: 0 normal, 1 selected, 2 watched */
 
 /* recent positions per aircraft, recorded from every update so a trail exists as soon as one is selected */
 typedef struct {
@@ -81,7 +83,7 @@ static struct {
 
 /* pre-coloured plane icons: altitude bands, then ground, emergency, selected */
 enum { ICON_GROUND = ALT_BANDS, ICON_EMERG, ICON_SEL, ICON_N };
-static lv_image_dsc_t s_icon[ICON_N];
+static lv_image_dsc_t s_icon[ICON_N][ICON_ANGLES];
 
 /* ------------------------------------------------------------------ plane icon */
 
@@ -112,48 +114,133 @@ static const char s_plane_mask[MASK_SZ][MASK_SZ + 1] = {
     "........................",
 };
 
-static bool mask_at(int x, int y)
+/* Icons are drawn once at start-up for every heading step and size, so the radar only blits them:
+ * rotating and scaling images while rendering was the main cost with many aircraft on screen. */
+#define HR      4                                   /* hi-res samples per mask cell */
+#define HR_PAD  2                                   /* mask cells of margin (room for the outline) */
+#define HR_N    ((MASK_SZ + 2 * HR_PAD) * HR)
+#define SS      4                                   /* supersamples per output pixel and axis */
+
+enum { SZ_AIR, SZ_GROUND, SZ_SEL, SZ_N };
+static const float s_size_k[SZ_N] = { 0.86f, 0.66f, 1.17f };   /* output px per mask cell */
+
+typedef struct {
+    int n;                      /* canvas width and height */
+    uint8_t *body, *near;       /* coverage 0..SS*SS per pixel, ICON_ANGLES * n * n */
+} icon_geom_t;
+
+static bool mask_cell(int x, int y)
 {
-    x -= 1;
-    y -= 1;
     return x >= 0 && y >= 0 && x < MASK_SZ && y < MASK_SZ && s_plane_mask[y][x] == '#';
 }
 
-static void make_icon(lv_image_dsc_t *dsc, lv_color_t body, lv_color_t edge)
+static void make_geom(icon_geom_t *g, float k, const uint8_t *hb, uint8_t *hn)
 {
-    uint8_t *px = heap_caps_malloc(ICON_SZ * ICON_SZ * 4, MALLOC_CAP_SPIRAM);
-    for (int y = 0; y < ICON_SZ; y++) {
-        for (int x = 0; x < ICON_SZ; x++) {
-            uint8_t *p = &px[(y * ICON_SZ + x) * 4];   /* B G R A */
-            bool on = mask_at(x, y), near = false;
-            for (int dy = -1; dy <= 1 && !on && !near; dy++)
-                for (int dx = -1; dx <= 1 && !near; dx++) near = mask_at(x + dx, y + dy);
-            lv_color_t c = on ? body : edge;
-            p[0] = c.blue;
-            p[1] = c.green;
-            p[2] = c.red;
-            p[3] = on ? 0xFF : (near ? 0xD0 : 0x00);
+    /* outline: body grown by one output pixel */
+    int r = (int)lroundf(HR / k);
+    for (int y = 0; y < HR_N; y++) {
+        for (int x = 0; x < HR_N; x++) {
+            bool on = false;
+            for (int dy = -r; dy <= r && !on; dy++) {
+                int yy = y + dy;
+                if (yy < 0 || yy >= HR_N) continue;
+                for (int dx = -r; dx <= r; dx++) {
+                    int xx = x + dx;
+                    if (xx < 0 || xx >= HR_N || dx * dx + dy * dy > r * r) continue;
+                    if (hb[yy * HR_N + xx]) {
+                        on = true;
+                        break;
+                    }
+                }
+            }
+            hn[y * HR_N + x] = on;
         }
     }
-    dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
-    dsc->header.cf = LV_COLOR_FORMAT_ARGB8888;
-    dsc->header.w = ICON_SZ;
-    dsc->header.h = ICON_SZ;
-    dsc->header.stride = ICON_SZ * 4;
-    dsc->data_size = ICON_SZ * ICON_SZ * 4;
-    dsc->data = px;
+
+    int n = (int)ceilf(MASK_SZ * k) + 3;
+    g->n = n;
+    g->body = heap_caps_malloc(ICON_ANGLES * n * n, MALLOC_CAP_SPIRAM);
+    g->near = heap_caps_malloc(ICON_ANGLES * n * n, MALLOC_CAP_SPIRAM);
+    float c0 = n / 2.0f;
+    for (int a = 0; a < ICON_ANGLES; a++) {
+        float th = a * (2.0f * (float)M_PI / ICON_ANGLES), cs = cosf(th), sn = sinf(th);
+        uint8_t *ob = g->body + a * n * n, *on = g->near + a * n * n;
+        for (int py = 0; py < n; py++) {
+            for (int px = 0; px < n; px++) {
+                int cb = 0, cn = 0;
+                for (int sy = 0; sy < SS; sy++) {
+                    for (int sx = 0; sx < SS; sx++) {
+                        float ox = px + (sx + 0.5f) / SS - c0, oy = py + (sy + 0.5f) / SS - c0;
+                        /* undo the clockwise rotation, then scale into mask cells */
+                        float u = (ox * cs + oy * sn) / k + MASK_SZ / 2.0f;
+                        float v = (-ox * sn + oy * cs) / k + MASK_SZ / 2.0f;
+                        int hx = (int)floorf((u + HR_PAD) * HR), hy = (int)floorf((v + HR_PAD) * HR);
+                        if (hx < 0 || hy < 0 || hx >= HR_N || hy >= HR_N) continue;
+                        cb += hb[hy * HR_N + hx];
+                        cn += hn[hy * HR_N + hx];
+                    }
+                }
+                ob[py * n + px] = (uint8_t)cb;
+                on[py * n + px] = (uint8_t)cn;
+            }
+        }
+    }
+}
+
+static void make_icon(lv_image_dsc_t *dsc, const icon_geom_t *g, lv_color_t body, lv_color_t edge)
+{
+    int n = g->n, np = n * n;
+    uint8_t *px = heap_caps_malloc(ICON_ANGLES * np * 4, MALLOC_CAP_SPIRAM);
+    for (int a = 0; a < ICON_ANGLES; a++) {
+        const uint8_t *cb = g->body + a * np, *cn = g->near + a * np;
+        uint8_t *out = px + a * np * 4;
+        for (int i = 0; i < np; i++) {
+            /* body opaque, outline at 0xD0, weighted by coverage */
+            int ab = cb[i] * 255, ae = (cn[i] - cb[i]) * 0xD0;
+            int al = ab + ae;
+            uint8_t *p = &out[i * 4];   /* B G R A */
+            if (al == 0) {
+                p[0] = p[1] = p[2] = p[3] = 0;
+                continue;
+            }
+            p[0] = (uint8_t)((body.blue * ab + edge.blue * ae) / al);
+            p[1] = (uint8_t)((body.green * ab + edge.green * ae) / al);
+            p[2] = (uint8_t)((body.red * ab + edge.red * ae) / al);
+            p[3] = (uint8_t)(al / (SS * SS));
+        }
+        lv_image_dsc_t *d = &dsc[a];
+        d->header.magic = LV_IMAGE_HEADER_MAGIC;
+        d->header.cf = LV_COLOR_FORMAT_ARGB8888;
+        d->header.w = n;
+        d->header.h = n;
+        d->header.stride = n * 4;
+        d->data_size = np * 4;
+        d->data = out;
+    }
 }
 
 static void make_plane_icons(void)
 {
+    uint8_t *hb = malloc(HR_N * HR_N), *hn = malloc(HR_N * HR_N);
+    for (int y = 0; y < HR_N; y++)
+        for (int x = 0; x < HR_N; x++) hb[y * HR_N + x] = mask_cell(x / HR - HR_PAD, y / HR - HR_PAD);
+    icon_geom_t g[SZ_N];
+    for (int s = 0; s < SZ_N; s++) make_geom(&g[s], s_size_k[s], hb, hn);
+    free(hb);
+    free(hn);
+
     lv_color_t dark = HEX(0x0A0F15);
     for (int i = 0; i < ALT_BANDS; i++) {
         uint16_t hue = (uint16_t)(25 + i * 275 / (ALT_BANDS - 1));   /* orange (low) -> magenta (high) */
-        make_icon(&s_icon[i], lv_color_hsv_to_rgb(hue, 85, 100), dark);
+        make_icon(s_icon[i], &g[SZ_AIR], lv_color_hsv_to_rgb(hue, 85, 100), dark);
     }
-    make_icon(&s_icon[ICON_GROUND], HEX(0xB0BEC5), dark);
-    make_icon(&s_icon[ICON_EMERG], HEX(0xFF1744), lv_color_white());
-    make_icon(&s_icon[ICON_SEL], lv_color_white(), HEX(C_ACCENT_D));
+    make_icon(s_icon[ICON_GROUND], &g[SZ_GROUND], HEX(0xB0BEC5), dark);
+    make_icon(s_icon[ICON_EMERG], &g[SZ_AIR], HEX(0xFF1744), lv_color_white());
+    make_icon(s_icon[ICON_SEL], &g[SZ_SEL], lv_color_white(), HEX(C_ACCENT_D));
+    for (int s = 0; s < SZ_N; s++) {
+        free(g[s].body);
+        free(g[s].near);
+    }
 }
 
 /* ------------------------------------------------------------------ projection */
@@ -253,6 +340,56 @@ static void tiles_refresh(void)
 
 /* ------------------------------------------------------------------ rings + home */
 
+/* A circle object up to 3000 px wide made LVGL mask its whole area on every frame; drawing
+ * line segments, and only those in the area being redrawn, is far cheaper. */
+static void rings_draw_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_target_obj(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t area, map;
+    lv_obj_get_coords(o, &map);
+    const lv_area_t *clip = &layer->_clip_area;
+    area.x1 = LV_MAX(map.x1, clip->x1);
+    area.y1 = LV_MAX(map.y1, clip->y1);
+    area.x2 = LV_MIN(map.x2, clip->x2);
+    area.y2 = LV_MIN(map.y2, clip->y2);
+    if (area.x1 > area.x2 || area.y1 > area.y2) return;
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.color = HEX(0x0EA5E9);
+    d.opa = LV_OPA_70;
+    d.width = 1;
+    float cx = map.x1 + s_ring_cx, cy = map.y1 + s_ring_cy;
+    for (int i = 0; i < RINGS; i++) {
+        int32_t r = s_ring_r[i];
+        if (r <= 0) continue;
+        /* segment count that keeps each chord within 1/4 px of the circle */
+        int n = (int)(4.45f * sqrtf((float)r));
+        if (n < 48) n = 48;
+        if (n > 1440) n = 1440;
+        float px = cx + r, py = cy;
+        for (int k = 1; k <= n; k++) {
+            float t = k * (2.0f * (float)M_PI / n);
+            float x = cx + r * cosf(t), y = cy + r * sinf(t);
+            if (!((px < area.x1 - 1 && x < area.x1 - 1) || (px > area.x2 + 1 && x > area.x2 + 1) ||
+                  (py < area.y1 - 1 && y < area.y1 - 1) || (py > area.y2 + 1 && y > area.y2 + 1))) {
+                d.p1.x = (lv_value_precise_t)px;
+                d.p1.y = (lv_value_precise_t)py;
+                d.p2.x = (lv_value_precise_t)x;
+                d.p2.y = (lv_value_precise_t)y;
+                lv_draw_line(layer, &d);
+            }
+            px = x;
+            py = y;
+        }
+    }
+}
+
+static void set_text_if(lv_obj_t *l, const char *t)
+{
+    if (strcmp(lv_label_get_text(l), t) != 0) lv_label_set_text(l, t);
+}
+
 static void rings_refresh(void)
 {
     double hx, hy, sx, sy;
@@ -270,23 +407,27 @@ static void rings_refresh(void)
         step = steps[i];
         if (step * px_per_unit >= 60) break;
     }
+    bool changed = (int32_t)sx != s_ring_cx || (int32_t)sy != s_ring_cy;
+    s_ring_cx = (int32_t)sx;
+    s_ring_cy = (int32_t)sy;
     for (int i = 0; i < RINGS; i++) {
         double r = (i + 1) * step * px_per_unit;
-        if (r > 1500) {
-            lv_obj_set_hidden(s_ring[i], true);
+        int32_t ri = r > 1500 ? 0 : (int32_t)r;
+        changed |= ri != s_ring_r[i];
+        s_ring_r[i] = ri;
+        if (!ri) {
             lv_obj_set_hidden(s_ring_lbl[i], true);
             continue;
         }
-        int32_t ri = (int32_t)r;
-        lv_obj_set_size(s_ring[i], 2 * ri, 2 * ri);
-        lv_obj_set_pos(s_ring[i], (int32_t)sx - ri, (int32_t)sy - ri);
-        lv_obj_set_hidden(s_ring[i], false);
         double v = (i + 1) * step;
-        if (v < 1) lv_label_set_text_fmt(s_ring_lbl[i], "%.1f %s", v, dist_unit(s_cfg.units));
-        else lv_label_set_text_fmt(s_ring_lbl[i], "%.0f %s", v, dist_unit(s_cfg.units));
+        char txt[24];
+        if (v < 1) snprintf(txt, sizeof(txt), "%.1f %s", v, dist_unit(s_cfg.units));
+        else snprintf(txt, sizeof(txt), "%.0f %s", v, dist_unit(s_cfg.units));
+        set_text_if(s_ring_lbl[i], txt);
         lv_obj_set_pos(s_ring_lbl[i], (int32_t)sx + 4, (int32_t)sy - ri - 8);
         lv_obj_set_hidden(s_ring_lbl[i], false);
     }
+    if (changed) lv_obj_invalidate(s_rings);
 }
 
 /* ------------------------------------------------------------------ aircraft */
@@ -430,17 +571,40 @@ static void watch_check(void)
     }
 }
 
+/* Each moved object marks two areas for redraw. LVGL keeps 32; past that it redraws the whole
+ * screen, sidebar included. Once several objects change, mark the map instead: later areas fall
+ * inside it and aren't added. */
+static int s_changes;
+
+static void note_change(void)
+{
+    if (++s_changes == 12) lv_obj_invalidate(s_map);
+}
+
+static void obj_show(lv_obj_t *o, bool show)
+{
+    if (lv_obj_is_hidden(o) == show) note_change();
+    lv_obj_set_hidden(o, !show);
+}
+
+static void obj_pos(lv_obj_t *o, int32_t x, int32_t y)
+{
+    if (lv_obj_get_x(o) != x || lv_obj_get_y(o) != y) note_change();
+    lv_obj_set_pos(o, x, y);
+}
+
 static void planes_refresh(void)
 {
     int64_t now = esp_timer_get_time();
     int sel = find_selected();
-    lv_obj_set_hidden(s_sel_ring, true);
+    s_changes = 0;
+    bool ring = false;
     if (sel < 0) lv_obj_set_hidden(s_trail, true);
     for (int i = 0; i < AIRCRAFT_MAX; i++) {
         lv_obj_t *img = s_plane[i], *lbl = s_plane_lbl[i];
         if (i >= s_snap.count || (s_cfg.hide_ground && s_snap.list[i].on_ground && i != sel)) {
-            lv_obj_set_hidden(img, true);
-            lv_obj_set_hidden(lbl, true);
+            obj_show(img, false);
+            obj_show(lbl, false);
             continue;
         }
         const aircraft_t *a = &s_snap.list[i];
@@ -449,38 +613,56 @@ static void planes_refresh(void)
         ll_to_world(lat, lon, s_zoom, &wx, &wy);
         world_to_screen(wx, wy, &sx, &sy);
         if (sx < -20 || sy < -20 || sx > MAP_W + 20 || sy > MAP_H + 20) {
-            lv_obj_set_hidden(img, true);
-            lv_obj_set_hidden(lbl, true);
+            obj_show(img, false);
+            obj_show(lbl, false);
             continue;
         }
         int32_t x = (int32_t)sx, y = (int32_t)sy;
         bool selected = i == sel;
-        lv_obj_set_pos(img, x - ICON_SZ / 2, y - ICON_SZ / 2);
-        lv_image_set_rotation(img, a->has_track ? (int32_t)(a->track * 10) : 0);
-        lv_image_set_scale(img, selected ? 300 : (a->on_ground ? 170 : 220));
-        const lv_image_dsc_t *src = &s_icon[selected ? ICON_SEL : icon_index(a)];
-        if (lv_image_get_src(img) != src) lv_image_set_src(img, src);
-        lv_obj_set_hidden(img, false);
+        int ang = 0;
+        if (a->has_track) {
+            ang = (int)lroundf(a->track * ICON_ANGLES / 360.0f) % ICON_ANGLES;
+            if (ang < 0) ang += ICON_ANGLES;
+        }
+        const lv_image_dsc_t *src = &s_icon[selected ? ICON_SEL : icon_index(a)][ang];
+        if (lv_image_get_src(img) != src) {
+            note_change();
+            lv_image_set_src(img, src);
+        }
+        obj_pos(img, x - src->header.w / 2, y - src->header.h / 2);
+        obj_show(img, true);
         if (selected) {
             lv_obj_set_pos(s_sel_ring, x - 20, y - 20);
-            lv_obj_set_hidden(s_sel_ring, false);
+            ring = true;
             trail_draw(a, sx, sy);
         }
 
         bool watched = s_watched[i];
         if (s_cfg.labels || selected || watched) {
             const char *name = ac_name(a);
-            if (strcmp(lv_label_get_text(lbl), name) != 0) lv_label_set_text(lbl, name);
-            lv_obj_set_pos(lbl, x + 11, y + 5);
-            lv_obj_set_style_bg_color(lbl, selected ? HEX(C_ACCENT_D) : watched ? HEX(0xB45309) : HEX(C_BG), 0);
-            lv_obj_set_style_bg_opa(lbl, selected || watched ? LV_OPA_COVER : LV_OPA_70, 0);
-            lv_obj_set_hidden(lbl, false);
+            if (strcmp(lv_label_get_text(lbl), name) != 0) {
+                note_change();
+                lv_label_set_text(lbl, name);
+            }
+            obj_pos(lbl, x + 11, y + 5);
+            /* style setters redraw the label even when nothing changes, so only call them on a change */
+            uint8_t look = selected ? 1 : watched ? 2 : 0;
+            if (s_lbl_look[i] != look) {
+                s_lbl_look[i] = look;
+                note_change();
+                lv_obj_set_style_bg_color(lbl, selected ? HEX(C_ACCENT_D) : watched ? HEX(0xB45309) : HEX(C_BG), 0);
+                lv_obj_set_style_bg_opa(lbl, selected || watched ? LV_OPA_COVER : LV_OPA_70, 0);
+            }
+            obj_show(lbl, true);
         } else {
-            lv_obj_set_hidden(lbl, true);
+            obj_show(lbl, false);
         }
     }
+    lv_obj_set_hidden(s_sel_ring, !ring);
     /* keep the selection on top */
-    if (sel >= 0) {
+    int top = (int)lv_obj_get_child_count(s_map) - 1;
+    if (sel >= 0 && !(lv_obj_get_index(s_plane[sel]) == top && lv_obj_get_index(s_plane_lbl[sel]) == top - 1 &&
+                      lv_obj_get_index(s_sel_ring) == top - 2)) {
         lv_obj_move_foreground(s_sel_ring);
         lv_obj_move_foreground(s_plane_lbl[sel]);
         lv_obj_move_foreground(s_plane[sel]);
@@ -652,6 +834,29 @@ void ui_radar_debug_select(bool nearest)
     panel_refresh();
 }
 
+static void view_refresh(void);
+
+int ui_radar_debug_bench(int zoom_delta)
+{
+    if (zoom_delta) {
+        int z = s_zoom + zoom_delta;
+        if (z >= ZOOM_MIN && z <= ZOOM_MAX) {
+            double f = ldexp(1.0, z - s_zoom);
+            s_cx *= f;
+            s_cy *= f;
+            s_zoom = z;
+        }
+    }
+    s_follow = false;
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < 30; i++) {
+        s_cx += (i < 15) ? 6 : -6;   /* like a slow drag, back and forth */
+        view_refresh();
+        lv_refr_now(NULL);
+    }
+    return (int)((esp_timer_get_time() - t0) / 30000);
+}
+
 bool ui_radar_nearest(aircraft_t *out, int *count)
 {
     int best = -1, n = 0;
@@ -700,6 +905,7 @@ static void view_refresh(void)
     tiles_refresh();
     rings_refresh();
     planes_refresh();
+    lv_obj_invalidate(s_map);   /* everything on the map moves; see planes_refresh */
 }
 
 static void info_refresh(void)
@@ -1039,15 +1245,13 @@ void ui_radar_create(lv_obj_t *page)
         lv_obj_set_hidden(s_tile_img[i], true);
         lv_obj_set_clickable(s_tile_img[i], false);
     }
+    s_rings = lv_obj_create(s_map);
+    lv_obj_remove_style_all(s_rings);
+    lv_obj_set_size(s_rings, MAP_W, MAP_H);
+    lv_obj_set_clickable(s_rings, false);
+    lv_obj_set_scrollable(s_rings, false);
+    lv_obj_add_event_cb(s_rings, rings_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
     for (int i = 0; i < RINGS; i++) {
-        s_ring[i] = lv_obj_create(s_map);
-        lv_obj_remove_style_all(s_ring[i]);
-        lv_obj_set_style_radius(s_ring[i], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_border_width(s_ring[i], 1, 0);
-        lv_obj_set_style_border_color(s_ring[i], HEX(0x0EA5E9), 0);
-        lv_obj_set_style_border_opa(s_ring[i], LV_OPA_70, 0);
-        lv_obj_set_clickable(s_ring[i], false);
-        lv_obj_set_scrollable(s_ring[i], false);
         s_ring_lbl[i] = plain_label(s_map, &ui_font_12, C_ACCENT);
         lv_obj_set_style_bg_color(s_ring_lbl[i], HEX(C_BG), 0);
         lv_obj_set_style_bg_opa(s_ring_lbl[i], LV_OPA_60, 0);
@@ -1102,7 +1306,7 @@ void ui_radar_create(lv_obj_t *page)
     }
     for (int i = 0; i < AIRCRAFT_MAX; i++) {
         lv_obj_t *img = lv_image_create(s_map);
-        lv_image_set_src(img, &s_icon[0]);
+        lv_image_set_src(img, &s_icon[0][0]);
         lv_obj_set_clickable(img, true);
         lv_obj_set_event_bubble(img, true);
         lv_obj_set_hidden(img, true);

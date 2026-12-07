@@ -7,6 +7,8 @@
  *   K  - track the first aircraft on the Alerts page
  *   G  - check GitHub releases and install a newer one
  *   X  - close the aircraft panel
+ *   M  - map drag benchmark (- / +: zoom out / in first), logs ms per frame
+ *   P  - log drawing / display timing since the last P
  *   R  - show the update window with sample release notes
  *   C  - show the clock screen
  *   W  - put the nearest aircraft's type on the watchlist (test the pop-up); again to clear it
@@ -145,6 +147,16 @@ static void console_task(void *arg)
         case 'X':
             if (lvgl_lock(1000)) { ui_radar_debug_select(false); lvgl_unlock(); }
             break;
+        case 'M': case '-': case '+':   /* map drag benchmark (- / + zoom first) */
+            if (lvgl_lock(5000)) {
+                int ms = ui_radar_debug_bench(c == '-' ? -1 : c == '+' ? 1 : 0);
+                lvgl_unlock();
+                ESP_LOGI("dbg", "map pan: %d ms per frame", ms);
+            }
+            break;
+        case 'P':
+            display_perf_report();
+            break;
         case 'R':
             ota_debug_fake_release();
             break;
@@ -172,5 +184,5 @@ static void console_task(void *arg)
 
 void debug_console_start(void)
 {
-    xTaskCreatePinnedToCore(console_task, "dbgcon", 4096, NULL, 1, NULL, 0);
+    xTaskCreatePinnedToCore(console_task, "dbgcon", 12 * 1024, NULL, 1, NULL, 0);   /* M redraws the screen here */
 }

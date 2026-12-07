@@ -45,6 +45,8 @@ void ui_radar_track(const aircraft_t *a, int64_t fetched_us);
 void ui_radar_debug_select(bool nearest);
 /* debug: scroll the open page by dy pixels (positive = down) */
 void ui_debug_scroll(int dy);
+/* debug: zoom by zoom_delta, then pan the map 30 steps redrawing each; returns ms per frame */
+int ui_radar_debug_bench(int zoom_delta);
 /* debug: show the clock screen now */
 void ui_clock_debug_show(void);
 /* debug: track the first aircraft on the Alerts page */

@@ -18,3 +18,6 @@ void display_set_brightness(uint8_t percent);
 void display_set_flip(bool flip);
 /* Dim the backlight after this many seconds without touch (0 = never) */
 void display_set_dim_timeout(uint32_t seconds);
+
+/* debug: log frame and LVGL timing since the last call */
+void display_perf_report(void);
